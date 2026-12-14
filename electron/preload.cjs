@@ -1,0 +1,66 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const call = (channel) => async (...args) => {
+  const r = await ipcRenderer.invoke(channel, ...args);
+  if (!r.ok) throw new Error(r.error);
+  return r.data;
+};
+
+const on = (channel) => (cb) => {
+  const fn = (_e, payload) => cb(payload);
+  ipcRenderer.on(channel, fn);
+  return () => ipcRenderer.removeListener(channel, fn);
+};
+
+contextBridge.exposeInMainWorld('api', {
+  getSettings: call('settings:get'),
+  setSettings: call('settings:set'),
+  setSecret: call('secret:set'),
+  checkJira: call('check:jira'),
+  checkGitlab: call('check:gitlab'),
+  checkSlack: call('check:slack'),
+  boards: call('jira:boards'),
+  refresh: call('refresh'),
+  dismissFeed: call('feed:dismiss'),
+  summary: call('issue:summary'),
+  transitions: call('issue:transitions'),
+  transition: call('issue:transition'),
+  worklog: call('issue:worklog'),
+  devList: call('dev:list'),
+  devLog: call('dev:log'),
+  devStartTask: call('dev:startTask'),
+  devConflict: call('dev:conflict'),
+  devThreads: call('dev:threads'),
+  devReview: call('dev:review'),
+  devFixReview: call('dev:fixReview'),
+  devApprove: call('dev:approve'),
+  devDecideFindings: call('dev:decideFindings'),
+  devContinue: call('dev:continue'),
+  devStop: call('dev:stop'),
+  devDiff: call('dev:diff'),
+  devTerminal: call('dev:terminal'),
+  devEditor: call('dev:editor'),
+  devPushMr: call('dev:pushMr'),
+  devRemove: call('dev:remove'),
+  openExternal: call('open:external'),
+  testNotification: call('notify:test'),
+  setTheme: call('theme:set'),
+  dailyList: call('daily:list'),
+  dailyRun: call('daily:run'),
+  copy: call('clipboard:write'),
+  onDaily: on('daily'),
+  usage: call('usage:get'),
+  planGet: call('plan:get'),
+  planAnalyze: call('plan:analyze'),
+  planStop: call('plan:stop'),
+  planStart: call('plan:start'),
+  onPlan: on('plan'),
+  onUsage: on('usage'),
+  pickFolder: call('dialog:folder'),
+  onBoard: on('board'),
+  onReviews: on('reviews'),
+  onFeed: on('feed'),
+  onDevUpdate: on('dev:update'),
+  onDevRemoved: on('dev:removed'),
+  onNav: on('nav'),
+});

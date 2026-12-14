@@ -1,0 +1,326 @@
+import React from 'react';
+
+export const api = window.api;
+
+// Род разработчика для текстов о нём: 'f' | 'm' | '' (нейтрально). Задаётся из настроек в App.
+let GENDER = '';
+export function setGender(g) { GENDER = g || ''; }
+/** Слово в роде разработчика: g('смотрела', 'смотрел', 'нейтральный вариант') */
+export function g(f, m, n) { return GENDER === 'f' ? f : GENDER === 'm' ? m : (n ?? m); }
+
+/**
+ * Мини-markdown: заголовки #/##, списки «- » (с вложенностью по отступу), **жирный**, `код`, _курсив_.
+ * Текст выводится как текст React, без HTML.
+ */
+export function renderMd(text) {
+  const lines = String(text || '').split('\n').map((l) => l.trimEnd());
+  const out = [];
+  let list = [];
+  const flush = () => { if (list.length) { out.push(<ul key={`u${out.length}`}>{list}</ul>); list = []; } };
+  lines.forEach((l, idx) => {
+    if (!l.trim()) { flush(); return; }
+    const m = l.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (m) {
+      const depth = Math.min(3, Math.floor(m[1].length / 2));
+      list.push(<li key={idx} style={depth ? { marginLeft: depth * 16, listStyle: 'circle' } : undefined}>{inline(m[2])}</li>);
+      return;
+    }
+    flush();
+    const h = l.match(/^(#{1,3})\s+(.*)$/);
+    if (h) out.push(h[1].length === 1 ? <h3 key={idx}>{inline(h[2])}</h3> : <h4 key={idx}>{inline(h[2])}</h4>);
+    else out.push(<p key={idx}>{inline(l)}</p>);
+  });
+  flush();
+  return out;
+}
+function inline(s) {
+  return s.split(/(\*\*[^*]+\*\*|`[^`]+`|(?:^|\s)_[^_]+_(?=\s|$))/g).map((part, k) => {
+    if (!part) return null;
+    if (/^\*\*.+\*\*$/.test(part)) return <b key={k}>{part.slice(2, -2)}</b>;
+    if (/^`.+`$/.test(part)) return <code key={k}>{part.slice(1, -1)}</code>;
+    const it = part.match(/^(\s?)_(.+)_$/);
+    if (it) return <span key={k}>{it[1]}<i>{it[2]}</i></span>;
+    return part;
+  });
+}
+
+export function Chip({ tone = 'neu', children, title, onClick }) {
+  const cls = `chip c-${tone}`;
+  return onClick
+    ? <button className={cls} title={title} onClick={(e) => { e.stopPropagation(); onClick(e); }}>{children}</button>
+    : <span className={cls} title={title}>{children}</span>;
+}
+
+export function Bar({ percent, over }) {
+  return <div className="bar"><i className={over ? 'over' : ''} style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} /></div>;
+}
+
+export function Modal({ children, onClose, wide }) {
+  return (
+    <div className="modalwrap" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${wide ? 'wide' : ''}`}>{children}</div>
+    </div>
+  );
+}
+
+export function open(url) { if (url) api.openExternal(url); }
+
+export function ago(ts) {
+  if (!ts) return '';
+  const t = typeof ts === 'number' ? ts : Date.parse(ts);
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return 'только что';
+  if (s < 3600) return `${Math.round(s / 60)} мин назад`;
+  if (s < 86400) return `${Math.round(s / 3600)} ч назад`;
+  return `${Math.round(s / 86400)} дн назад`;
+}
+
+export function fmtDur(sec) {
+  sec = Math.round(sec || 0);
+  const h = Math.floor(sec / 3600);
+  const m = Math.round((sec % 3600) / 60);
+  if (!h) return `${m}м`;
+  return m ? `${h}ч ${m}м` : `${h}ч`;
+}
+
+/** Код Jira-формата для ворклога: 1h 30m */
+export function jiraDur(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.round((sec % 3600) / 60);
+  return [h ? `${h}h` : '', m ? `${m}m` : ''].filter(Boolean).join(' ') || '15m';
+}
+
+export const RUN_STATUS = {
+  idle: ['neu', 'ожидает'], queued: ['neu', 'в очереди'], preparing: ['acc', 'готовит worktree'], running: ['acc', 'работает'],
+  done: ['ok', 'готово'], failed: ['bad', 'ошибка'], stopped: ['neu', 'остановлено'], interrupted: ['warn', 'прервано'],
+};
+
+export function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+/** Нерешённые замечания ревью к моим MR задачи: люди (ждут ответа) + находки /mr-review. */
+export function reviewFindings(i) {
+  const out = { total: 0, human: 0, mrReview: 0, bySeverity: {} };
+  for (const m of i.mrs) {
+    const a = m.author;
+    if (!a || m.state !== 'opened') continue;
+    out.human += a.todo.length + a.general.length;
+    out.mrReview += (a.selfFindings || []).length;
+    for (const t of [...a.todo, ...(a.selfFindings || [])]) if (t.severity) out.bySeverity[t.severity] = (out.bySeverity[t.severity] || 0) + 1;
+  }
+  out.total = out.human + out.mrReview;
+  return out;
+}
+
+/** Короткий статус MR для карточки: [tone, text] */
+export function mrStatus(m) {
+  if (m.state === 'merged') return ['ok', 'merged'];
+  if (m.state !== 'opened') return ['neu', m.state];
+  const conflict = m.blockers?.some((b) => b.code === 'conflict' || b.code === 'need_rebase');
+  if (m.error) return ['neu', 'нет данных'];
+  if (m.mine && m.author) {
+    const a = m.author;
+    const human = a.todo.length + a.general.length;
+    if (conflict) return ['bad', m.approvedOk ? 'approved · конфликт' : 'конфликт'];
+    if (human) return ['bad', `${human} ждут меня`];
+    if (a.selfFindings?.length) return ['bad', `${a.selfFindings.length} ${plural(a.selfFindings.length, 'замечание', 'замечания', 'замечаний')} mr-review`];
+    // ответы уже есть, треды не решены — от тебя ничего не ждёт, осталось зарезолвить
+    if (a.selfAnswered?.length) return ['warn', `${a.selfAnswered.length} отвечено, не решено`];
+    if (a.waiting.length) return ['warn', `${a.waiting.length} ждут ревьюера`];
+    if (m.approvedOk) return ['ok', 'approved'];
+    // ревью пройдено (замечания решены или их не было), апрува нет — а он нужен на любой MR
+    if (a.state === 'resolved' || a.state === 'clean') return ['warn', 'ждёт апрува'];
+    if (a.botOpen.length) return ['neu', `${a.botOpen.length} Duo`];
+    return ['neu', 'не смотрели'];
+  }
+  if (m.review) {
+    const map = {
+      not_reviewed: ['bad', g('не смотрела', 'не смотрел', 'не просмотрено')], author_replied: ['warn', 'автор ответил'], new_commits: ['warn', 'новые коммиты'],
+      resolved_not_approved: ['warn', 'решено, апрувнуть?'], waiting_author: ['neu', 'жду автора'], approved: ['ok', g('я апрувнула', 'я апрувнул', 'мой апрув стоит')],
+    };
+    const s = map[m.review.state] || ['neu', m.review.state];
+    return conflict ? [s[0], `${s[1]} · конфликт`] : s;
+  }
+  if (conflict) return ['bad', 'конфликт'];
+  if (m.approvedOk) return ['ok', 'approved'];
+  return ['neu', m.draft ? 'draft' : 'открыт'];
+}
+
+/**
+ * Саморевью: /mr-review по моим открытым MR задачи, параллельно, с публикацией.
+ * Пропускает MR, где mr-review Summary уже есть на текущей ревизии (то же проверяет merge-gate).
+ */
+export function SelfReviewButton({ i, run, go }) {
+  const mine = i.mrs.filter((m) => m.mine && m.state === 'opened');
+  if (!mine.length) return null;
+  const todo = mine.filter((m) => !m.mrReview?.current);
+  const busy = run && ['queued', 'preparing', 'running'].includes(run.status);
+  const model = localStorage.getItem('reviewModel') || '';
+  async function start(list) {
+    try {
+      const r = await api.devReview(i.key, i.summary, list.map((m) => mrForRunner(m, i.key, i.summary)), model, true);
+      go('dev', { id: r.id });
+    } catch (e) { alert(e.message); }
+  }
+  const [tone, text] = run ? RUN_STATUS[run.status] || ['neu', run.status] : [];
+  return (
+    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      {run && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude: {text}</Chip>}
+      {busy ? null : todo.length > 0 ? (
+        <button className="small"
+          title={`/mr-review параллельно: ${todo.map((m) => m.ref).join(', ')}${todo.length < mine.length ? ` · уже есть на текущей ревизии: ${mine.filter((m) => m.mrReview?.current).map((m) => m.ref).join(', ')}` : ''} · модель: ${model || 'по умолчанию Claude Code'} · замечания публикуются сразу`}
+          onClick={(e) => { e.stopPropagation(); start(todo); }}>
+          ▶ Саморевью ({todo.length})
+        </button>
+      ) : (
+        <span className="xs muted">
+          mr-review на текущей ревизии есть ·{' '}
+          <button className="link xs" onClick={(e) => { e.stopPropagation(); start(mine); }}>повторить</button>
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Открыть в браузере все открытые MR задачи (если открытых нет — все, что есть). */
+export function OpenAllMrsButton({ mrs }) {
+  const opened = (mrs || []).filter((m) => m.state === 'opened' && m.url);
+  const list = opened.length ? opened : (mrs || []).filter((m) => m.url);
+  if (!list.length) return null;
+  return (
+    <button className="small" title={list.map((m) => m.ref).join(', ')}
+      onClick={(e) => { e.stopPropagation(); list.forEach((m) => open(m.url)); }}>
+      {list.length > 1 ? `Открыть все MR (${list.length}) ↗` : 'Открыть ↗'}
+    </button>
+  );
+}
+
+/** Запуск ждёт меня: вопрос агента, «ставить ли апрув» или «публиковать ли новые замечания». */
+export const pendingAsks = (r) => (r?.approvalAsks || []).filter((a) => a.state === 'ask');
+export const pendingFindings = (r) => (r?.findingAsks || []).filter((a) => a.state === 'ask');
+export const runWaits = (r) => !!r?.needsAnswer || pendingAsks(r).length > 0 || pendingFindings(r).length > 0;
+
+/**
+ * Раунд 3+ ревью: новые замечания пришли мне на решение — отмечаю, какие публиковать.
+ * compact — строкой для вкладки «Ревью» (ведёт в чат запуска).
+ */
+export function FindingsAsks({ run, compact = false, go }) {
+  const asks = pendingFindings(run);
+  const [picked, setPicked] = React.useState({}); // ref → Set индексов
+  const [busy, setBusy] = React.useState('');
+  if (!asks.length) return null;
+  if (compact) {
+    const n = asks.reduce((s, a) => s + a.findings.length, 0);
+    return <Chip tone="bad" onClick={() => go?.('dev', { id: run.id })}>❓ {n} новых замечаний — решить</Chip>;
+  }
+  const sel = (a) => picked[a.ref] ?? new Set(a.findings.map((_, i) => i));
+  async function decide(a, indices) {
+    setBusy(a.ref);
+    try { await api.devDecideFindings(run.id, a.ref, indices); } catch (e) { alert(e.message); } finally { setBusy(''); }
+  }
+  return asks.map((a) => {
+    const s = sel(a);
+    return (
+      <div key={a.ref} className="msg claude">
+        <div className="who">Ревью {a.ref} · раунд {a.round} — новые замечания ждут твоего решения</div>
+        <div className="bubble ask">
+          <div className="small muted" style={{ marginBottom: 6 }}>В GitLab пока ничего не опубликовано. Отметь, что публиковать; Summary и merge gate агент сделает после твоего решения.</div>
+          {a.findings.map((f, i) => (
+            <label key={i} className="finding-row">
+              <input type="checkbox" checked={s.has(i)} onChange={() => {
+                const n = new Set(s);
+                n.has(i) ? n.delete(i) : n.add(i);
+                setPicked({ ...picked, [a.ref]: n });
+              }} />
+              <div style={{ minWidth: 0 }}>
+                <Chip tone={['critical', 'major'].includes(f.severity) ? 'bad' : 'warn'}>{f.severity || '—'}</Chip>
+                <b>{f.title}</b>{f.file ? <span className="faint xs"> · {f.file}{f.line ? `:${f.line}` : ''}</span> : null}
+                {f.body && <div className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 2 }}>{f.body}</div>}
+              </div>
+            </label>
+          ))}
+          <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 8 }}>
+            <button className="small" disabled={busy === a.ref} onClick={() => decide(a, [])}>Не публиковать</button>
+            <button className="small primary" disabled={busy === a.ref || !s.size} onClick={() => decide(a, [...s].sort((x, y) => x - y))}>Опубликовать выбранные ({s.size})</button>
+          </div>
+        </div>
+      </div>
+    );
+  });
+}
+
+/** Вопрос «Замечаний больше нет — поставить апрув?» с кнопками Да / Нет. compact — строкой для вкладки «Ревью». */
+export function ApprovalAsks({ run, compact = false }) {
+  const asks = pendingAsks(run);
+  const [busy, setBusy] = React.useState('');
+  if (!asks.length) return null;
+  async function answer(ref, yes) {
+    setBusy(ref);
+    try { await api.devApprove(run.id, ref, yes); } catch (e) { alert(e.message); } finally { setBusy(''); }
+  }
+  if (compact) {
+    return asks.map((a) => (
+      <span key={a.ref} style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+        <button className="small primary" disabled={busy === a.ref} title={`Замечаний больше нет — поставить апрув на ${a.ref}`} onClick={(e) => { e.stopPropagation(); answer(a.ref, true); }}>✓ Апрув {a.ref}</button>
+        <button className="small" disabled={busy === a.ref} title="Не ставить" onClick={(e) => { e.stopPropagation(); answer(a.ref, false); }}>✕</button>
+      </span>
+    ));
+  }
+  return (
+    <div className="msg claude">
+      <div className="who">Ревью закончено</div>
+      <div className="bubble ask approve">
+        {asks.map((a) => (
+          <div key={a.ref} className="approve-row">
+            <span>Замечаний больше нет. Поставить апрув на <a href="#" onClick={(e) => { e.preventDefault(); open(a.url); }}>{a.ref}</a>?</span>
+            <span style={{ display: 'inline-flex', gap: 6 }}>
+              <button className="small primary" disabled={busy === a.ref} onClick={() => answer(a.ref, true)}>Да, апрувнуть</button>
+              <button className="small" disabled={busy === a.ref} onClick={() => answer(a.ref, false)}>Нет</button>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Нерешённые замечания ревьюеров к моим MR задачи, которые ждут моего ответа: люди + /mr-review (без Duo). */
+export function reviewerThreads(i) {
+  return i.mrs
+    .filter((m) => m.mine && m.state === 'opened' && m.author)
+    .map((m) => ({ m, threads: [...(m.author.selfFindings || []), ...m.author.todo, ...m.author.general] }))
+    .filter((x) => x.threads.length);
+}
+
+/**
+ * «Исправить замечания»: Claude в сессии разработки задачи проходит по каждому замечанию,
+ * исправляет, пушит ветку MR и отвечает в тредах GitLab.
+ */
+export function FixReviewButton({ i, runs = [], go }) {
+  const items = reviewerThreads(i);
+  if (!i.assignedToMe || !items.length) return null;
+  const n = items.reduce((s, x) => s + x.threads.length, 0);
+  const busy = runs.some((r) => r.line !== 'review' && ['queued', 'preparing', 'running'].includes(r.status));
+  async function start(e) {
+    e.stopPropagation();
+    try {
+      const res = await api.devFixReview(i.key, i.summary, items.map(({ m, threads }) => ({ mr: mrForRunner(m, i.key, i.summary), threads })));
+      go('dev', { id: res[0]?.id });
+    } catch (err) { alert(err.message); }
+  }
+  return (
+    <button className="small" disabled={busy}
+      title={`Claude в сессии разработки задачи исправит замечания (${items.map(({ m, threads }) => `${m.ref}: ${threads.length}`).join(', ')}), запушит ветки MR и ответит в каждом треде GitLab. Треды не резолвит. Непонятное — спросит.`}
+      onClick={start}>
+      {busy ? 'Claude работает…' : `🛠 Исправить замечания (${n})`}
+    </button>
+  );
+}
+
+export function mrForRunner(m, key, summary) {
+  return { key, summary, ref: m.ref, iid: m.iid, projectId: m.projectId, projectPath: m.projectPath, source_branch: m.source_branch, target_branch: m.target_branch, url: m.url };
+}

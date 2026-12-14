@@ -1,0 +1,179 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings } from './ui.jsx';
+
+/**
+ * Лог запуска → сообщения чата: мои сообщения, ответы Claude и свёрнутые блоки его действий
+ * (команды, правки, служебные строки) между ними.
+ */
+function toChat(log) {
+  const out = [];
+  let act = null;
+  const flushAct = () => { if (act) { out.push(act); act = null; } };
+  for (const e of log) {
+    if (e.kind === 'user') { flushAct(); out.push({ type: 'user', text: e.text, t: e.t }); continue; }
+    if (e.kind === 'text') { flushAct(); out.push({ type: 'claude', text: e.text, t: e.t }); continue; }
+    if (e.kind === 'result') {
+      flushAct();
+      const last = out[out.length - 1];
+      const meta = { costUsd: e.costUsd, turns: e.turns, isError: e.isError };
+      // итог обычно повторяет последний ответ — не дублируем, а подписываем его
+      if (last?.type === 'claude' && last.text.trim() === String(e.text || '').trim()) last.meta = meta;
+      else if (e.text) out.push({ type: 'claude', text: e.text, t: e.t, meta });
+      continue;
+    }
+    act ||= { type: 'act', items: [], errors: 0 };
+    act.items.push(e);
+    if (e.kind === 'error') act.errors++;
+  }
+  flushAct();
+  return out;
+}
+
+function Activity({ a }) {
+  const last = a.items[a.items.length - 1];
+  return (
+    <details className={`act ${a.errors ? 'has-err' : ''}`}>
+      <summary>
+        ⚙ {a.items.length} {a.items.length === 1 ? 'действие' : a.items.length < 5 ? 'действия' : 'действий'}
+        {a.errors ? <span className="bad"> · {a.errors} с ошибкой</span> : null}
+        <span className="faint"> · {String(last.text).split('\n')[0].slice(0, 110)}</span>
+      </summary>
+      {a.items.map((e, i) => (
+        <div key={i} className={`act-line ${e.kind}`}>{e.kind === 'tool' ? '› ' : ''}{e.text}</div>
+      ))}
+    </details>
+  );
+}
+
+export default function Dev({ runs, focus }) {
+  const [sel, setSel] = useState(focus?.id || runs[0]?.id);
+  useEffect(() => { if (focus?.id) setSel(focus.id); }, [focus]);
+  const run = runs.find((r) => r.id === sel);
+
+  return (
+    <>
+      <div className="runs">
+        {!runs.length && <div className="empty">Запусков пока нет. Нажми «В разработку» на карточке задачи.</div>}
+        {runs.map((r) => {
+          const [tone, text] = RUN_STATUS[r.status] || ['neu', r.status];
+          return (
+            <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''}`} onClick={() => setSel(r.id)}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span><span className="key">{r.key}</span> <span className="faint xs">{r.line === 'review' ? 'ревью' : r.line}</span></span>
+                {r.needsAnswer ? <Chip tone="bad">❓ ждёт ответа</Chip>
+                  : pendingFindings(r).length ? <Chip tone="bad">❓ замечания: решить</Chip>
+                  : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
+                  : <Chip tone={tone}>{text}</Chip>}
+              </div>
+              <div className="small">{r.summary}</div>
+              <div className="xs muted">{r.lastText?.slice(0, 120)}</div>
+            </div>
+          );
+        })}
+      </div>
+      {run ? <RunDetail key={run.id} run={run} /> : <div className="empty" style={{ flex: 1 }}>Выбери запуск слева</div>}
+    </>
+  );
+}
+
+function RunDetail({ run }) {
+  const [log, setLog] = useState([]);
+  const [msg, setMsg] = useState('');
+  const [diff, setDiff] = useState(null);
+  const [note, setNote] = useState('');
+  const logRef = useRef(null);
+  const active = ['running', 'preparing', 'queued'].includes(run.status);
+  const isReview = run.line === 'review';
+
+  // Лог подгружаем при изменении записи (update приходит без лога)
+  useEffect(() => { api.devLog(run.id).then(setLog); }, [run.id, run.logSize, run.updatedAt]);
+  useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingAsks(run).length, pendingFindings(run).length, active]);
+  const chat = toChat(log);
+
+  const act = (fn) => async () => {
+    setNote('');
+    try { const r = await fn(); if (Array.isArray(r)) setNote(r.join('\n')); } catch (e) { setNote(e.message); }
+  };
+  async function send() {
+    if (!msg.trim()) return;
+    try { await api.devContinue(run.id, msg.trim()); setMsg(''); } catch (e) { setNote(e.message); }
+  }
+
+  const [tone, text] = RUN_STATUS[run.status] || ['neu', run.status];
+  return (
+    <div className="rundetail">
+      <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border)', background: 'var(--surface)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="key">{run.key}</span><b>{run.summary}</b><Chip tone={tone}>{text}</Chip>
+          <span className="spacer" />
+          <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>
+        </div>
+        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · замечания публикуются без подтверждения` : run.dir}</div>
+        <div>
+          {(run.repos || []).map((r) => (
+            <Chip key={r.name} tone={r.git?.unpushed ? 'warn' : 'neu'}>
+              {r.name}: {r.branch} → {r.base}
+              {r.git ? ` · ${r.git.commits} комм.${r.git.unpushed ? `, ${r.git.unpushed} не запушено` : ''}${r.git.uncommitted ? `, ${r.git.uncommitted} изм. без коммита` : ''}${r.git.untracked ? `, ${r.git.untracked} неотслеж.` : ''}` : ''}
+            </Chip>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+          {active && <button onClick={act(() => api.devStop(run.id))}>Стоп</button>}
+          <button onClick={act(() => api.devTerminal(run.id))}>Терминал</button>
+          {!isReview && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
+          {!isReview && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
+          {!isReview && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
+          <span className="spacer" />
+          <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview ? 'Убрать из списка' : 'Удалить worktree'}</button>
+        </div>
+        {(note || run.error) && <div className="err" style={{ margin: '8px 0 0' }}>{note || run.error}</div>}
+      </div>
+      <div className="chat" ref={logRef}>
+        {chat.map((m, idx) => {
+          if (m.type === 'act') return <Activity key={idx} a={m} />;
+          if (m.type === 'user') return <div key={idx} className="msg me"><div className="bubble">{m.text}</div></div>;
+          return (
+            <div key={idx} className="msg claude">
+              <div className="who">Claude</div>
+              <div className={`bubble ${m.meta?.isError ? 'err-bubble' : ''}`}>
+                {/* строки «QUESTION:» показываем в карточке вопросов ниже, а не дважды */}
+                {renderMd(m.text.replace(/^\s*(?:[-*]\s+)?\**QUESTION\**\s*:.*$/gim, '').trim())}
+                {m.meta && m.meta.costUsd != null && <div className="xs faint">${m.meta.costUsd.toFixed(2)} · {m.meta.turns} ходов</div>}
+              </div>
+            </div>
+          );
+        })}
+        {run.needsAnswer && (
+          <div className="msg claude">
+            <div className="who">Claude ждёт ответа</div>
+            <div className="bubble ask">
+              {(run.questions || []).map((q, i) => <div key={i} className="q">❓ {q}</div>)}
+              <div className="xs muted" style={{ marginTop: 6 }}>Ответь ниже — сообщение продолжит эту же сессию.</div>
+            </div>
+          </div>
+        )}
+        <FindingsAsks run={run} />
+        <ApprovalAsks run={run} />
+        {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…</div>}
+      </div>
+      <div className="composer">
+        <textarea placeholder={!run.sessionId ? 'Сессии ещё нет' : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка)'}
+          value={msg} onChange={(e) => setMsg(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!active && run.sessionId && msg.trim()) send(); }
+          }} />
+        <button className="primary" disabled={active || !run.sessionId || !msg.trim()} title={active ? 'Claude ещё работает — отправить можно после ответа' : ''} onClick={send}>Отправить</button>
+      </div>
+      {diff != null && (
+        <Modal wide onClose={() => setDiff(null)}>
+          <h3>Diff {run.key} ({run.line})</h3>
+          <div className="diff">
+            {diff.split('\n').map((l, i) => (
+              <div key={i} className={l.startsWith('###') ? 'hd' : l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : ''}>{l || ' '}</div>
+            ))}
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

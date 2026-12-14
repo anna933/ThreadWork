@@ -1,0 +1,129 @@
+const { execFile } = require('child_process');
+const store = require('./store.cjs');
+
+/** Вызов GitLab API через уже авторизованный glab. */
+function api(endpoint, { method } = {}) {
+  const { host } = store.getSettings().gitlab;
+  const args = ['api', ...(host ? ['--hostname', host] : []), ...(method ? ['-X', method] : []), endpoint];
+  return new Promise((resolve, reject) => {
+    execFile('glab', args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => {
+      if (err) {
+        const msg = (stderr || err.message).trim();
+        if (/no such host|dial tcp/i.test(msg)) return reject(new Error(`GitLab ${host} недоступен — включён ли VPN?`));
+        if (/401|unauthor/i.test(msg)) return reject(new Error(`glab не авторизован на ${host}: glab auth login --hostname ${host}`));
+        return reject(new Error(`glab: ${msg.slice(0, 400)}`));
+      }
+      if (!stdout.trim()) return resolve(null);
+      try { resolve(JSON.parse(stdout)); } catch { reject(new Error('glab вернул не JSON: ' + stdout.slice(0, 200))); }
+    });
+  });
+}
+
+let cachedUser = null;
+async function me() {
+  if (!cachedUser) cachedUser = await api('user');
+  return cachedUser;
+}
+function reset() { cachedUser = null; detailCache.clear(); }
+
+const enc = encodeURIComponent;
+function scopeBase() {
+  const { group } = store.getSettings().gitlab;
+  return group ? `groups/${enc(group)}/merge_requests` : 'merge_requests';
+}
+
+async function pages(base, query, maxPages = 5) {
+  const out = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const list = await api(`${base}?${query}&per_page=100&page=${page}`);
+    out.push(...(list || []));
+    if (!list || list.length < 100) break;
+  }
+  return out;
+}
+
+/** Открытые MR группы + слитые недавно (для «merged» на карточках). */
+async function boardMrs(mergedSince) {
+  const [opened, merged] = await Promise.all([
+    pages(scopeBase(), 'state=opened&scope=all&order_by=updated_at'),
+    pages(scopeBase(), `state=merged&scope=all&order_by=updated_at&updated_after=${enc(mergedSince)}`, 3),
+  ]);
+  return [...opened, ...merged];
+}
+
+async function reviewerMrs() {
+  const u = await me();
+  return api(`merge_requests?state=opened&scope=all&reviewer_username=${enc(u.username)}&per_page=100`);
+}
+
+/** Поиск MR по ключу задачи (для задач вне доски, например из очереди ревью). */
+async function mrsForKey(key) {
+  const re = new RegExp(key + '(?!\\d)', 'i');
+  const list = await api(`merge_requests?scope=all&search=${enc(key)}&per_page=100`);
+  return (list || []).filter((m) => m.state !== 'closed' && re.test(`${m.source_branch} ${m.title}`));
+}
+
+// Детали MR кэшируются по id + updated_at + числу заметок + последнему коммиту:
+// GitLab двигает updated_at не на каждую заметку (в hq!979 заметка 12:09:54, а updated_at 12:09:12),
+// поэтому одного updated_at мало — после ревью статус мог застревать на старом.
+const detailCache = new Map();
+async function mrDetails(mr) {
+  const ck = `${mr.id}:${mr.updated_at}:${mr.user_notes_count ?? ''}:${mr.sha || ''}`;
+  if (detailCache.has(ck)) return detailCache.get(ck);
+  const base = `projects/${mr.project_id}/merge_requests/${mr.iid}`;
+  const [discussions, approvals, commits] = await Promise.all([
+    api(`${base}/discussions?per_page=100`),
+    api(`${base}/approvals`),
+    api(`${base}/commits?per_page=1`),
+  ]);
+  const d = {
+    discussions: discussions || [],
+    approvals: (approvals?.approved_by || []).map((a) => ({ username: a.user.username, name: a.user.name, approvedAt: a.approved_at || null })),
+    approvalsLeft: approvals?.approvals_left ?? null,
+    // время коммита приходит с поясом автора (+04:00) — приводим к UTC, как у заметок и апрувов
+    lastCommitAt: commits?.[0]?.created_at ? new Date(commits[0].created_at).toISOString() : null,
+  };
+  for (const k of detailCache.keys()) if (k.startsWith(`${mr.id}:`)) detailCache.delete(k);
+  detailCache.set(ck, d);
+  return d;
+}
+
+/** Выполнить fn над элементами с ограничением параллельности. */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx]).catch((e) => ({ error: e.message }));
+    }
+  }));
+  return out;
+}
+
+const todos = () => api('todos?state=pending&per_page=100');
+const markTodoDone = (id) => api(`todos/${id}/mark_as_done`, { method: 'POST' });
+
+/** Мои события (пуши, комментарии, апрувы) после даты YYYY-MM-DD (не включая её). */
+async function events(afterDate) {
+  return pages('events', `after=${afterDate}&sort=desc`, 5);
+}
+
+const mrCache = new Map();
+/** MR по проекту и iid (кэш на сессию). */
+async function mr(projectId, iid) {
+  const k = `${projectId}!${iid}`;
+  if (!mrCache.has(k)) mrCache.set(k, api(`projects/${projectId}/merge_requests/${iid}`).catch(() => null));
+  return mrCache.get(k);
+}
+
+/** Мои MR, созданные или слитые после момента sinceIso. */
+async function myMrsSince(sinceIso) {
+  const [created, merged] = await Promise.all([
+    api(`merge_requests?scope=created_by_me&created_after=${enc(sinceIso)}&per_page=100`),
+    api(`merge_requests?scope=created_by_me&state=merged&updated_after=${enc(sinceIso)}&per_page=100`),
+  ]);
+  return { created: created || [], merged: merged || [] };
+}
+
+module.exports = { api, me, reset, boardMrs, reviewerMrs, mrsForKey, mrDetails, mapLimit, todos, markTodoDone, events, mr, myMrsSince };

@@ -1,0 +1,350 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const L = require('../electron/logic.cjs');
+const P = require('../electron/prompt.cjs');
+
+const note = (username, body, extra = {}) => ({ author: { username, name: username.toUpperCase() }, body, system: false, created_at: extra.at || '2026-12-10T10:00:00Z', ...extra });
+const thread = (...notes) => ({ id: Math.random().toString(36).slice(2), notes });
+
+test('extractKeys: заголовок, ветка в нижнем регистре, без ложных префиксов', () => {
+  assert.deepEqual(L.extractKeys('NHQ-6979 TSYS Direct', 'nhq-6979-hq').sort(), ['NHQ-6979']);
+  assert.deepEqual(L.extractKeys('NHQ-5981 and NHQ-6886 report').sort(), ['NHQ-5981', 'NHQ-6886']);
+  assert.deepEqual(L.extractKeys('NHQ-7012-netevia-core'), ['NHQ-7012']);
+  assert.deepEqual(L.extractKeys('no keys here'), []);
+});
+
+test('mapMrsToIssues: один MR на несколько задач и несколько MR на задачу', () => {
+  const mrs = [
+    { id: 1, title: 'NHQ-5981 TC 40, NHQ-6886 ISO filter', source_branch: 'NHQ-5981-hq' },
+    { id: 2, title: 'NHQ-5981 tests', source_branch: 'NHQ-5981-hq' },
+  ];
+  const m = L.mapMrsToIssues(mrs);
+  assert.equal(m['NHQ-5981'].length, 2);
+  assert.equal(m['NHQ-6886'].length, 1);
+});
+
+test('shortRef', () => {
+  assert.equal(L.shortRef({ references: { full: 'hq/clients/encytropci.client!3' } }), 'encytropci.client!3');
+  assert.equal(L.projectPath({ references: { full: 'hq/hq.tests!334' } }), 'hq/hq.tests');
+});
+
+test('authorThreads: todo, waiting, общие заметки, боты, мои треды игнорируются', () => {
+  const d = [
+    thread(note('oleg', 'fix null', { resolvable: true, resolved: false })),
+    thread(note('oleg', 'rename', { resolvable: true, resolved: false }), note('anna', 'done', { resolvable: true, resolved: false, at: '2026-12-11T00:00:00Z' })),
+    thread(note('oleg', 'ok', { resolvable: true, resolved: true })),
+    thread(note('GitLabDuo', 'consider async', { resolvable: true, resolved: false })),
+    thread(note('anna', 'self note', { resolvable: true, resolved: false })),
+    thread(note('denis', 'general question', { resolvable: false, at: '2026-12-11T12:00:00Z' })),
+    thread(note('obuchynskyi', 'mr-review Summary: approve', { resolvable: false })),
+  ];
+  const a = L.authorThreads({ discussions: d, approvedBy: ['oleg'], lastCommitAt: '2026-12-12T00:00:00Z', me: 'anna', bots: ['GitLabDuo'] });
+  assert.equal(a.state, 'todo');
+  assert.equal(a.todo.length, 1);
+  assert.equal(a.waiting.length, 1);
+  assert.equal(a.general.length, 1);
+  assert.equal(a.botOpen.length, 1);
+  assert.equal(a.total, 3);
+  assert.equal(a.commitAfterLastNote, true);
+});
+
+test('authorThreads: находки саморевью (mr-review от моего имени) считаются отдельно', () => {
+  const d = [
+    thread(note('anna', 'mr-review [major] Logger is injected wrong', { resolvable: true, resolved: false })),
+    thread(note('anna', 'mr-review [minor] typo', { resolvable: true, resolved: true })),
+    thread(note('anna', 'mr-review Summary (head abc): 1 major', { resolvable: false })),
+    thread(note('anna', 'just my note', { resolvable: true, resolved: false })),
+  ];
+  const a = L.authorThreads({ discussions: d, me: 'anna', bots: [] });
+  assert.equal(a.selfFindings.length, 1);
+  assert.equal(a.selfFindings[0].severity, 'major');
+  assert.equal(a.todo.length, 0);
+});
+
+test('authorThreads: Summary ревьюера без замечаний — ревью было, ждёт апрува (hq!968)', () => {
+  const d = [
+    thread(note('GitLabDuo', 'I finished my review and found nothing to comment on.', { resolvable: false })),
+    thread(note('reviewer1', 'mr-review Summary (round 3, head b3e6b23bd5): 0 critical / 0 major / 0 minor / 0 trivial.', { resolvable: false })),
+  ];
+  const a = L.authorThreads({ discussions: d, approvedBy: [], me: 'anna', bots: ['GitLabDuo'] });
+  assert.equal(a.state, 'clean');
+  assert.equal(a.general.length, 0); // Summary — не вопрос, на который надо отвечать
+  assert.deepEqual(a.reviewers, ['REVIEWER1']);
+  assert.equal(L.authorThreads({ discussions: d, approvedBy: ['reviewer1'], me: 'anna', bots: ['GitLabDuo'] }).state, 'approved');
+  // моя собственная Summary (саморевью) ревьюером не считается
+  const own = [thread(note('anna', 'mr-review Summary (head x): 0 critical', { resolvable: false }))];
+  assert.equal(L.authorThreads({ discussions: own, me: 'anna', bots: [] }).state, 'not_reviewed');
+});
+
+test('authorThreads: отвеченные замечания саморевью не ждут меня (NHQ-6383)', () => {
+  const d = [
+    thread(note('anna', 'mr-review [minor] super service', { resolvable: true, resolved: false }), note('anna', 'Done in fbc80fd964', { resolvable: true, resolved: false })),
+    thread(note('anna', 'mr-review [major] MSTest V2', { resolvable: true, resolved: false })),
+    // ответил кто-то другой — снова ждёт меня
+    thread(note('anna', 'mr-review [minor] naming', { resolvable: true, resolved: false }), note('anna', 'fixed'), note('oleg', 'still wrong')),
+  ];
+  const a = L.authorThreads({ discussions: d, me: 'anna', bots: [] });
+  assert.deepEqual(a.selfFindings.map((t) => t.severity), ['major', 'minor']);
+  assert.equal(a.selfAnswered.length, 1);
+});
+
+test('authorThreads: общая заметка с моим более поздним ответом считается отвеченной', () => {
+  const d = [
+    thread(note('denis', 'question', { resolvable: false, at: '2026-12-10T00:00:00Z' })),
+    thread(note('anna', 'answer', { resolvable: false, at: '2026-12-10T05:00:00Z' })),
+  ];
+  const a = L.authorThreads({ discussions: d, me: 'anna', bots: [] });
+  assert.equal(a.general.length, 0);
+  assert.equal(a.state, 'not_reviewed');
+});
+
+test('authorThreads: всё решено и есть апрув → approved; без апрува → resolved', () => {
+  const d = [thread(note('oleg', 'x', { resolvable: true, resolved: true }))];
+  assert.equal(L.authorThreads({ discussions: d, approvedBy: ['oleg'], me: 'anna' }).state, 'approved');
+  assert.equal(L.authorThreads({ discussions: d, approvedBy: [], me: 'anna' }).state, 'resolved');
+});
+
+test('myReview: состояния по приоритету', () => {
+  assert.equal(L.myReview({ discussions: [], me: 'anna' }).state, 'not_reviewed');
+
+  const replied = [thread(note('anna', 'why?', { resolvable: true, resolved: false, at: '2026-12-09T00:00:00Z' }), note('ivan', 'because', { resolvable: true, resolved: false, at: '2026-12-10T00:00:00Z' }))];
+  assert.equal(L.myReview({ discussions: replied, me: 'anna', lastCommitAt: '2026-12-08T00:00:00Z' }).state, 'author_replied');
+
+  const waiting = [thread(note('anna', 'fix', { resolvable: true, resolved: false, at: '2026-12-09T00:00:00Z' }))];
+  assert.equal(L.myReview({ discussions: waiting, me: 'anna', lastCommitAt: '2026-12-08T00:00:00Z' }).state, 'waiting_author');
+  assert.equal(L.myReview({ discussions: waiting, me: 'anna', lastCommitAt: '2026-12-10T00:00:00Z' }).state, 'new_commits');
+
+  const resolved = [thread(note('anna', 'fix', { resolvable: true, resolved: true, at: '2026-12-09T00:00:00Z' }))];
+  assert.equal(L.myReview({ discussions: resolved, me: 'anna', lastCommitAt: '2026-12-08T00:00:00Z' }).state, 'resolved_not_approved');
+
+  const appr = [{ username: 'anna', approvedAt: '2026-12-11T00:00:00Z' }];
+  const r = L.myReview({ discussions: resolved, approvals: appr, me: 'anna', lastCommitAt: '2026-12-10T00:00:00Z' });
+  assert.equal(r.state, 'approved');
+  assert.equal(r.needsAction, false);
+  // коммит после апрува → перепроверить
+  assert.equal(L.myReview({ discussions: resolved, approvals: appr, me: 'anna', lastCommitAt: '2026-12-12T00:00:00Z' }).state, 'new_commits');
+});
+
+test('mrReviewStatus: Summary новее последнего коммита', () => {
+  const d = [thread(note('anna', 'mr-review Summary (head abc): 0 critical', { at: '2026-12-10T10:00:00Z' })), thread(note('oleg', 'mr-review [minor] x', { at: '2026-12-11T00:00:00Z' }))];
+  assert.equal(L.mrReviewStatus(d, '2026-12-09T00:00:00Z').current, true);
+  assert.equal(L.mrReviewStatus(d, '2026-12-12T00:00:00Z').current, false);
+  assert.equal(L.mrReviewStatus([], '2026-12-12T00:00:00Z').lastSummaryAt, null);
+});
+
+test('время коммита с поясом +04:00 сравнивается с UTC правильно (NHQ-7012)', () => {
+  // коммит 13:42+04:00 = 09:42Z, апрув в 09:54Z — коммит раньше апрува, «новых коммитов» нет
+  const appr = [{ username: 'anna', approvedAt: '2026-12-14T09:54:49.512Z' }];
+  assert.equal(L.myReview({ discussions: [], approvals: appr, lastCommitAt: '2026-12-14T13:42:19.000+04:00', me: 'anna' }).state, 'approved');
+  // а коммит 14:00+04:00 = 10:00Z — после апрува
+  assert.equal(L.myReview({ discussions: [], approvals: appr, lastCommitAt: '2026-12-14T14:00:00.000+04:00', me: 'anna' }).state, 'new_commits');
+  const d = [thread(note('anna', 'mr-review Summary (head x): ok', { at: '2026-12-14T09:50:00.000Z' }))];
+  assert.equal(L.mrReviewStatus(d, '2026-12-14T13:42:19.000+04:00').current, true);
+});
+
+test('mergeBlockers', () => {
+  assert.deepEqual(L.mergeBlockers({ has_conflicts: true, target_branch: 'dev', detailed_merge_status: 'conflict' }).map((b) => b.code), ['conflict']);
+  assert.deepEqual(L.mergeBlockers({ has_conflicts: false, detailed_merge_status: 'need_rebase', target_branch: 'hq' }).map((b) => b.code), ['need_rebase']);
+  assert.deepEqual(L.mergeBlockers({ draft: true, detailed_merge_status: 'draft_status' }).map((b) => b.code), ['draft']);
+  assert.deepEqual(L.mergeBlockers({ detailed_merge_status: 'mergeable' }), []);
+});
+
+test('reviewLevel', () => {
+  assert.equal(L.reviewLevel('Code Review Level 1'), 1);
+  assert.equal(L.reviewLevel('Pending Review Level 2'), 2);
+  assert.equal(L.reviewLevel('В работе'), null);
+});
+
+test('statusHints', () => {
+  const mrOpen = { state: 'opened', authorUsername: 'anna', draft: false, blockers: [], approvedOk: false };
+  assert.deepEqual(L.statusHints({ status: 'В работе', statusCategory: 'indeterminate', assignedToMe: true }, [mrOpen], 'anna').map((h) => h.code), ['needs_review_status']);
+  const conflict = { ...mrOpen, approvedOk: true, blockers: [{ code: 'conflict' }] };
+  assert.deepEqual(L.statusHints({ status: 'Ready to merge', assignedToMe: true }, [conflict], 'anna').map((h) => h.code), ['ready_but_conflict']);
+  assert.deepEqual(L.statusHints({ status: 'Ready to merge', assignedToMe: true }, [mrOpen], 'anna').map((h) => h.code), ['ready_not_approved']);
+  const ok = { ...mrOpen, approvedOk: true };
+  assert.deepEqual(L.statusHints({ status: 'Code Review Level 1', assignedToMe: true }, [ok], 'anna').map((h) => h.code), ['all_approved']);
+  assert.deepEqual(L.statusHints({ status: 'Code Review Level 1', assignedToMe: true }, [], 'anna').map((h) => h.code), ['review_without_mr']);
+  assert.deepEqual(L.statusHints({ status: 'Ready for Testing Dev', assignedToMe: true }, [mrOpen], 'anna'), []);
+});
+
+test('timeProgress и форматирование', () => {
+  const t = L.timeProgress({ originalEstimateSeconds: 4.5 * 3600, timeSpentSeconds: 30.75 * 3600 });
+  assert.equal(t.over, true);
+  assert.equal(t.percent, 100);
+  assert.match(t.label, /\+26ч 15м/);
+  assert.equal(L.timeProgress({ originalEstimateSeconds: 3600 * 4, timeSpentSeconds: 3600 }).percent, 25);
+  assert.equal(L.timeProgress(null).label, 'нет оценки');
+});
+
+test('parseDuration', () => {
+  assert.equal(L.parseDuration('1h 30m'), 5400);
+  assert.equal(L.parseDuration('2ч 15м'), 8100);
+  assert.equal(L.parseDuration('1d'), 8 * 3600);
+  assert.equal(L.parseDuration('1.5'), 5400);
+  assert.equal(L.parseDuration('abc'), 0);
+});
+
+test('parseStreamLine', () => {
+  assert.equal(L.parseStreamLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' }))[0].sessionId, 's1');
+  const a = L.parseStreamLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }, { type: 'tool_use', name: 'Bash', input: { command: 'dotnet test' } }] } }));
+  assert.deepEqual(a.map((x) => x.kind), ['text', 'tool']);
+  assert.equal(a[1].text, '$ dotnet test');
+  const r = L.parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', result: 'done', total_cost_usd: 0.5, session_id: 's1' }))[0];
+  assert.equal(r.isError, false);
+  assert.equal(r.costUsd, 0.5);
+  assert.deepEqual(L.parseStreamLine(''), []);
+  assert.equal(L.parseStreamLine('not json')[0].kind, 'raw');
+});
+
+test('branchName, lineForTarget, projectForIssue', () => {
+  assert.equal(L.branchName('{key}-{line}', 'NHQ-6774', 'hq'), 'NHQ-6774-hq');
+  const repo = { bases: { hq: 'hq', dev: 'main' } };
+  assert.equal(L.lineForTarget(repo, 'main'), 'dev');
+  assert.equal(L.lineForTarget(repo, 'release'), 'release');
+  assert.equal(L.projectForIssue([{ jiraProject: 'NHQ' }], 'nhq-1').jiraProject, 'NHQ');
+});
+
+test('normalizeRepoUrl и submoduleProjects', () => {
+  assert.equal(L.normalizeRepoUrl('https://git.netevia.dev/hq/hq.git'), 'hq/hq');
+  assert.equal(L.normalizeRepoUrl('git@git.netevia.dev:hq/clients/RMQClient.git'), 'hq/clients/rmqclient');
+  assert.equal(L.normalizeRepoUrl('ssh://git@git.netevia.dev:2222/hq/hq.tests'), 'hq/hq.tests');
+  assert.equal(L.normalizeRepoUrl('hq/clients/hqpd.client'), 'hq/clients/hqpd.client');
+  const gm = '[submodule "a"]\n\tpath = master/hq.tests\n\turl = https://git.netevia.dev/hq/hq.tests.git\n[submodule "b"]\n\turl = ../clients/fd.fiserv.client\n';
+  assert.deepEqual(L.submoduleProjects(gm, 'hq/hq'), ['hq/hq.tests', 'hq/clients/fd.fiserv.client']);
+});
+
+test('dailyWindow: 7:00 по Майами, выходные и переход на летнее время', () => {
+  const tz = 'America/New_York';
+  // вт 15.12.2026 08:00 Майами (зимнее, UTC-5) = 13:00Z
+  let w = L.dailyWindow(Date.parse('2026-12-15T13:00:00Z'), { tz });
+  assert.equal(w.date, '2026-12-15');
+  assert.equal(new Date(w.due).toISOString(), '2026-12-15T12:00:00.000Z');
+  assert.equal(new Date(w.from).toISOString(), '2026-12-14T12:00:00.000Z');
+  // пн 14.12.2026 → с пятницы 11.12
+  w = L.dailyWindow(Date.parse('2026-12-14T13:00:00Z'), { tz });
+  assert.equal(w.fromDate, '2026-12-11');
+  assert.equal(new Date(w.from).toISOString(), '2026-12-11T12:00:00.000Z');
+  // сб — не рабочий день
+  assert.equal(L.dailyWindow(Date.parse('2026-12-19T13:00:00Z'), { tz }).isWorkday, false);
+  // пн 9.03.2026 — после перехода на летнее (8.03): 7:00 = 11:00Z, а пятница 6.03 7:00 = 12:00Z
+  w = L.dailyWindow(Date.parse('2026-03-09T14:00:00Z'), { tz });
+  assert.equal(new Date(w.due).toISOString(), '2026-03-09T11:00:00.000Z');
+  assert.equal(new Date(w.from).toISOString(), '2026-03-06T12:00:00.000Z');
+  // поздно вечером по UTC — в Майами ещё прошлый день
+  assert.equal(L.dailyWindow(Date.parse('2026-12-16T03:00:00Z'), { tz }).date, '2026-12-15');
+});
+
+test('dailyWindow: 7:00 AM EST — зимой совпадает с Майами, «EST круглый год» летом остаётся 12:00Z', () => {
+  // декабрь: восточное время = EST, 7:00 = 12:00Z
+  assert.equal(new Date(L.dailyWindow(Date.parse('2026-12-15T13:00:00Z'), { tz: 'America/New_York' }).due).toISOString(), '2026-12-15T12:00:00.000Z');
+  // июль: Майами на EDT → 11:00Z, фиксированный EST → 12:00Z
+  assert.equal(new Date(L.dailyWindow(Date.parse('2026-07-14T14:00:00Z'), { tz: 'America/New_York' }).due).toISOString(), '2026-07-14T11:00:00.000Z');
+  assert.equal(new Date(L.dailyWindow(Date.parse('2026-07-14T14:00:00Z'), { tz: 'Etc/GMT+5' }).due).toISOString(), '2026-07-14T12:00:00.000Z');
+  const name = (ts) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'short' }).formatToParts(new Date(ts)).find((x) => x.type === 'timeZoneName').value;
+  assert.equal(name(Date.parse('2026-12-15T12:00:00Z')), 'EST');
+  assert.equal(name(Date.parse('2026-07-14T11:00:00Z')), 'EDT');
+});
+
+test('myOpenThreads: только мои нерешённые треды', () => {
+  const d = [
+    thread(note('anna', 'mr-review [major] null check', { resolvable: true, resolved: false }), note('maxim', 'fixed in abc', { resolvable: true, resolved: false })),
+    thread(note('anna', 'mr-review [minor] typo', { resolvable: true, resolved: true })),
+    thread(note('oleg', 'not mine', { resolvable: true, resolved: false })),
+    thread(note('anna', 'mr-review Summary (head x)', { resolvable: false })),
+  ];
+  const t = L.myOpenThreads(d, 'anna');
+  assert.equal(t.length, 1);
+  assert.equal(t[0].severity, 'major');
+  assert.equal(t[0].authorReplied, true);
+  assert.equal(t[0].lastBody, 'fixed in abc');
+});
+
+test('parseUsage: ответ /usage', () => {
+  const t = 'You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 37% used · resets Dec 14, 3:30pm (Europe/Kyiv)\nCurrent week (all models): 8% used · resets Dec 19, 2pm (Europe/Kyiv)\nCurrent week (Fable): 0% used · resets Dec 19, 2pm (Europe/Kyiv)\n\nWhat\'s contributing to your limits usage?\nLast 24h · 521 requests';
+  const u = L.parseUsage(t);
+  assert.deepEqual(u.limits.map((x) => [x.key, x.used, x.left]), [['session', 37, 63], ['week', 8, 92], ['week:fable', 0, 100]]);
+  assert.equal(u.limits[0].label, 'Сессия (5 ч)');
+  assert.equal(u.limits[0].resets, 'Dec 14, 3:30pm (Europe/Kyiv)');
+  assert.equal(u.limits[2].label, 'Неделя, Fable');
+  assert.match(u.details, /Last 24h/);
+  assert.deepEqual(L.parseUsage('нет данных').limits, []);
+});
+
+test('byGender и genderNote', () => {
+  assert.equal(L.byGender('f', 'смержила', 'смержил', 'смержено'), 'смержила');
+  assert.equal(L.byGender('m', 'смержила', 'смержил', 'смержено'), 'смержил');
+  assert.equal(L.byGender('', 'смержила', 'смержил', 'смержено'), 'смержено');
+  assert.match(L.genderNote('f'), /feminine/);
+  assert.match(L.genderNote('m'), /masculine/);
+  assert.equal(L.genderNote(''), '');
+  assert.ok(!/%/.test(L.genderNote('f') + L.genderNote('m'))); // идёт через cmd.exe
+});
+
+test('parsePlan: волны, конфликты, пропущенные задачи', () => {
+  const t = 'Вот план:\n```json\n{"waves":[{"tasks":["NHQ-1","nhq-2"],"reason":"разные модули"},{"tasks":["NHQ-3","NHQ-1"],"reason":"после NHQ-1"}],'
+    + '"tasks":{"NHQ-1":{"summary":"валидация","areas":["Fees"],"size":"M"}},"conflicts":[{"tasks":["NHQ-1","NHQ-3"],"reason":"оба меняют FeesService"}],"notes":"ok"}\n```';
+  const p = L.parsePlan(t, ['NHQ-1', 'NHQ-2', 'NHQ-3', 'NHQ-4']);
+  assert.deepEqual(p.waves.map((w) => w.tasks), [['NHQ-1', 'NHQ-2'], ['NHQ-3'], ['NHQ-4']]); // дубль NHQ-1 убран, NHQ-4 добавлен
+  assert.equal(p.conflicts[0].reason, 'оба меняют FeesService');
+  assert.deepEqual(p.tasks['NHQ-1'].areas, ['Fees']);
+  assert.throws(() => L.parsePlan('без json', ['NHQ-1']), /JSON/);
+});
+
+test('parsePlan: уровень, модель и вопросы по задаче', () => {
+  const p = L.parsePlan('{"waves":[{"tasks":["NHQ-1","NHQ-2"]}],"tasks":{"NHQ-1":{"level":"l3","model":"Opus","questions":["Какой вариант выбрал бизнес?",""]},"NHQ-2":{"model":"gpt"}}}', ['NHQ-1', 'NHQ-2']);
+  assert.equal(p.tasks['NHQ-1'].level, 'L3');
+  assert.equal(p.tasks['NHQ-1'].model, 'opus');
+  assert.deepEqual(p.tasks['NHQ-1'].questions, ['Какой вариант выбрал бизнес?']);
+  assert.equal(p.tasks['NHQ-2'].model, ''); // неизвестная модель отброшена
+});
+
+test('parseFindings: новые замечания на решение человеку', () => {
+  const t = 'Перепроверила 3 прежних треда.\n```json\n{"findings":[{"severity":"Major","file":"A.cs","line":"12","title":"null check","body":"mr-review [major] …"},{"severity":"minor","title":""}]}\n```';
+  const f = L.parseFindings(t);
+  assert.equal(f.length, 1);
+  assert.deepEqual([f[0].severity, f[0].file, f[0].line], ['major', 'A.cs', 12]);
+  assert.deepEqual(L.parseFindings('```json\n{"findings":[]}\n```'), []);
+  assert.equal(L.parseFindings('обычный отчёт без блока'), null);
+});
+
+test('pickInProgress: переходы NHQ-6774 из Jira', () => {
+  const list = [
+    { id: '4', name: 'Ход запуска', to: 'В работе', toCategory: 'indeterminate' },
+    { id: '2', name: 'Закрыть задачу', to: 'Закрыто', toCategory: 'done' },
+    { id: '16', name: 'Ready to merge', to: 'Ready to merge', toCategory: 'new' },
+    { id: '751', name: 'Merge to Dev', to: 'Ready for Testing Dev', toCategory: 'new' },
+  ];
+  assert.equal(L.pickInProgress(list).id, '4');
+  assert.equal(L.pickInProgress([{ id: '9', to: 'Code Review Level 1', toCategory: 'indeterminate' }]), null);
+});
+
+test('parseQuestions', () => {
+  const t = 'Исправлено 3 замечания.\n\nQUESTION: Оставить ли старый формат даты в экспорте?\n- QUESTION: Нужен ли индекс на Fees.MID?\n**QUESTION:** третий';
+  assert.deepEqual(L.parseQuestions(t), ['Оставить ли старый формат даты в экспорте?', 'Нужен ли индекс на Fees.MID?', 'третий']);
+  assert.deepEqual(L.parseQuestions('никаких вопросов'), []);
+});
+
+test('quoteCmdArg', () => {
+  assert.equal(L.quoteCmdArg('stream-json'), 'stream-json');
+  assert.equal(L.quoteCmdArg('Bash(git:*),Bash(npm:*)'), '"Bash(git:*),Bash(npm:*)"');
+  assert.equal(L.quoteCmdArg('a "b"'), '"a ""b"""');
+});
+
+test('промпты содержат ключевые инструкции', () => {
+  const issue = { key: 'NHQ-1', fields: { summary: 'Fix it', description: 'desc', status: { name: 'Открыть' } } };
+  const repos = [{ name: 'hq', gitlab: 'hq/hq', branch: 'NHQ-1-hq', base: 'hq' }, { name: 'hq.tests', gitlab: 'hq/hq.tests', branch: 'NHQ-1-hq', base: 'hq', testCommand: 'dotnet test' }];
+  const t = P.taskPrompt({ issue, line: 'hq', repos, dev: {}, skill: '# threadwork-develop\nStep 8 — push and merge request', answers: '- Вопрос: вариант?\n  Ответ: warning', model: 'opus' });
+  assert.match(t, /NHQ-1: Fix it/);
+  assert.match(t, /`hq\.tests\/`.*dotnet test/);
+  assert.match(t, /skill `threadwork-develop`/);
+  assert.match(t, /Step 8 — push and merge request/);
+  assert.match(t, /Ответы разработчика[\s\S]*Ответ: warning/);
+  assert.match(t, /выбрана анализом задач: opus/);
+  // без файла skill — краткая инструкция с MR и правилом вопросов
+  assert.match(P.taskPrompt({ issue, line: 'hq', repos, dev: {} }), /glab mr create[\s\S]*QUESTION: /);
+  const c = P.conflictPrompt({ key: 'NHQ-1', mr: { ref: 'hq!1', source_branch: 'NHQ-1-hq', target_branch: 'dev' }, repo: { name: 'hq' } });
+  assert.match(c, /git merge origin\/dev/);
+  const th = P.threadsPrompt({ key: 'NHQ-1', mr: { ref: 'hq!1', source_branch: 'b' }, repo: { name: 'hq' }, threads: [{ authorName: 'Duo', body: 'use async', file: 'a.cs', line: 3 }] });
+  assert.match(th, /a\.cs:3/);
+  assert.match(th, /> use async/);
+});

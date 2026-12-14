@@ -1,0 +1,498 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import PlanModal from './Plan.jsx';
+import { api, Bar, Chip, Modal, open, ago, fmtDur, jiraDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, plural, renderMd } from './ui.jsx';
+
+const SEV_ORDER = ['critical', 'major', 'minor', 'trivial'];
+function FindingsChip({ i }) {
+  const f = reviewFindings(i);
+  if (!f.total) return null;
+  const sev = SEV_ORDER.filter((s) => f.bySeverity[s]).map((s) => `${f.bySeverity[s]} ${s}`).join(', ');
+  const parts = [f.human && `людей: ${f.human}`, f.mrReview && `mr-review: ${f.mrReview}`].filter(Boolean).join(' · ');
+  return (
+    <Chip tone="bad" title={`${parts}${sev ? ` (${sev})` : ''}`}>
+      {f.total} {plural(f.total, 'замечание', 'замечания', 'замечаний')} ревью{f.bySeverity.critical || f.bySeverity.major ? ` · ${(f.bySeverity.critical || 0) + (f.bySeverity.major || 0)} critical/major` : ''}
+    </Chip>
+  );
+}
+
+const FILTERS = {
+  readyConflict: (i) => i.hints.some((h) => h.code === 'ready_but_conflict'),
+  humanTodo: (i) => i.assignedToMe && i.mrs.some((m) => m.author && (m.author.todo.length || m.author.general.length)),
+  mismatch: (i) => i.assignedToMe && i.hints.some((h) => h.code !== 'ready_but_conflict'),
+  overEstimate: (i) => i.assignedToMe && i.time.over && i.statusCategory !== 'done',
+};
+
+export default function Board({ state, runsByKey, feedByKey, settings, focus, go }) {
+  const [q, setQ] = useState('');
+  const [onlyMine, setOnlyMine] = useState(true);
+  const [stat, setStat] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [startFor, setStartFor] = useState(null);
+  const [planOpen, setPlanOpen] = useState(false);
+
+  useEffect(() => { if (focus?.key) setSel(focus.key); if (focus?.plan) setPlanOpen(true); }, [focus]);
+
+  if (state.error && !state.data) return <div className="scroll"><div className="err">{state.error}</div></div>;
+  if (!state.data) return <div className="empty">Загружаю доску…</div>;
+  const { columns, issues, summary } = state.data;
+
+  const visible = issues.filter((i) => {
+    if (onlyMine && !i.assignedToMe) return false;
+    if (stat && !FILTERS[stat](i)) return false;
+    if (q && !`${i.key} ${i.summary}`.toLowerCase().includes(q.toLowerCase())) return false;
+    return true;
+  });
+  const selIssue = issues.find((i) => i.key === sel);
+
+  return (
+    <>
+      <div className="scroll">
+        {state.error && <div className="err">Последнее обновление не удалось: {state.error}</div>}
+        <div className="stats">
+          <Stat id="readyConflict" n={summary.readyConflict} tone="bad" stat={stat} setStat={setStat}>Ready to merge, но конфликт</Stat>
+          <Stat id="humanTodo" n={summary.humanTodo} tone="warn" stat={stat} setStat={setStat}>замечаний людей ждут меня</Stat>
+          <Stat id="mismatch" n={summary.mismatch} stat={stat} setStat={setStat}>статус в Jira не совпадает с MR</Stat>
+          <Stat id="overEstimate" n={summary.overEstimate} tone="bad" stat={stat} setStat={setStat}>задач сверх оценки</Stat>
+        </div>
+        <div className="toolbar">
+          <input placeholder="Поиск по задачам" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 260 }} />
+          <div className="seg">
+            <button className={onlyMine ? 'on' : ''} onClick={() => setOnlyMine(true)}>Мои</button>
+            <button className={!onlyMine ? 'on' : ''} onClick={() => setOnlyMine(false)}>Вся доска</button>
+          </div>
+          {stat && <button className="small" onClick={() => setStat(null)}>Сбросить фильтр</button>}
+          {(() => {
+            // мои задачи в статусе Open без MR — их Claude раскладывает на параллельные волны
+            const n = issues.filter((i) => i.assignedToMe && i.statusCategory === 'new' && !i.level && !i.mrs.length && !/ready|testing|released/i.test(i.status || '')).length;
+            return n > 0 && (
+              <button className="small" title="Claude проанализирует твои Open-задачи и предложит, какие разрабатывать параллельно" onClick={() => setPlanOpen(true)}>
+                🧩 Анализ Open-задач ({n})
+              </button>
+            );
+          })()}
+          <span className="spacer" />
+          <span className="muted small">{visible.length} из {issues.length}</span>
+        </div>
+        <div className="board">
+          {columns.map((c) => {
+            const list = visible.filter((i) => c.statusIds.includes(i.statusId));
+            return (
+              <div className="col" key={c.name}>
+                <h4><span>{c.name}</span><span className="count">{list.length}</span></h4>
+                {list.map((i) => (
+                  <Card key={i.key} i={i} sel={sel === i.key} runs={runsByKey[i.key] || []} mentions={feedByKey[i.key] || []}
+                    onOpen={() => setSel(sel === i.key ? null : i.key)} onStart={() => setStartFor(i)} go={go} />
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {selIssue && (
+        <IssuePanel i={selIssue} runs={runsByKey[selIssue.key] || []} mentions={feedByKey[selIssue.key] || []}
+          onClose={() => setSel(null)} onStart={() => setStartFor(selIssue)} go={go} />
+      )}
+      {startFor && <StartDialog issue={startFor} settings={settings} onClose={() => setStartFor(null)} go={go} />}
+      {planOpen && <PlanModal settings={settings} onClose={() => setPlanOpen(false)} go={go} />}
+    </>
+  );
+}
+
+function Stat({ id, n, tone, stat, setStat, children }) {
+  return (
+    <button className={`stat ${stat === id ? 'on' : ''}`} onClick={() => setStat(stat === id ? null : id)}>
+      <b className={n && tone ? tone : ''}>{n}</b><span className="muted small">{children}</span>
+    </button>
+  );
+}
+
+function Card({ i, sel, runs, mentions, onOpen, onStart, go }) {
+  const conflictMrs = i.mrs.filter((m) => m.mine && m.blockers.some((b) => b.code === 'conflict'));
+  const waiting = runs.find((r) => r.needsAnswer);
+  const activeRun = waiting || runs.find((r) => ['running', 'preparing', 'queued'].includes(r.status)) || runs[0];
+  const canStart = canStartDev(i);
+  const hasFindings = i.assignedToMe && reviewFindings(i).total > 0;
+  const state = cardState(i, conflictMrs, hasFindings, waiting);
+  return (
+    <div className={`card ${sel ? 'sel' : ''} ${mentions.length ? 'hot' : ''} ${state ? `st-${state}` : ''}`} onClick={onOpen}>
+      <div className="head">
+        <span className="key">{i.key}</span>
+        <span className="faint xs">{i.priority}{!i.assignedToMe && i.assignee ? ` · ${i.assignee}` : ''}</span>
+      </div>
+      <div className="sum">{i.summary}</div>
+      <Bar percent={i.time.percent} over={i.time.over} />
+      <span className={`xs ${i.time.over ? 'bad' : 'muted'}`}>{i.time.label}</span>
+      {i.mrs.length > 0 && (
+        <div className="mrs">
+          {i.mrs.map((m) => {
+            const [tone, text] = mrStatus(m);
+            return (
+              <div className="mrrow" key={m.id}>
+                <span className="mr-ref">{m.ref} <span className="faint">→{m.target_branch}</span></span>
+                <span className={`mr-st ${tone === 'neu' ? 'muted' : tone === 'acc' ? 'violet' : tone}`} title={statusHint(m, text)}>{text}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div>
+        {i.assignedToMe && <FindingsChip i={i} />}
+        {i.hints.map((h) => <Chip key={h.code} tone="warn" title="Открыть задачу, чтобы сменить статус">{h.text}</Chip>)}
+        {activeRun && (activeRun.needsAnswer ? (
+          <Chip tone="bad" title={(activeRun.questions || []).join('\n')} onClick={() => go('dev', { id: activeRun.id })}>
+            ❓ Claude ждёт ответа
+          </Chip>
+        ) : (
+          <Chip tone={RUN_STATUS[activeRun.status]?.[0]} onClick={() => go('dev', { id: activeRun.id })}>
+            Claude ({activeRun.line === 'review' ? 'ревью' : activeRun.line}): {RUN_STATUS[activeRun.status]?.[1]}
+          </Chip>
+        ))}
+        {mentions.length > 0 && <Chip tone="vio">{mentions[0].source === 'slack' ? 'Slack' : 'GitLab'} · {mentions.length}</Chip>}
+      </div>
+      {mentions[0] && <div className="quote">{mentions[0].title}: «{mentions[0].text.slice(0, 120)}»</div>}
+      {(conflictMrs.length > 0 || canStart || hasFindings) && (
+        <div className="cardacts">
+          {hasFindings && <FixReviewButton i={i} runs={runs} go={go} />}
+          {conflictMrs.slice(0, 1).map((m) => (
+            <button key={m.id} className="small" onClick={(e) => { e.stopPropagation(); resolveConflict(m, i, go); }}>Разрешить конфликт</button>
+          ))}
+          {canStart && !conflictMrs.length && <button className="small" onClick={(e) => { e.stopPropagation(); onStart(); }}>▶ В разработку</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Состояние для цветной полосы слева: bad — конфликт, замечания ревью или Claude ждёт ответа;
+ * warn — статус в Jira не совпадает с MR; ok — все открытые MR одобрены без блокеров (или всё смержено).
+ */
+function cardState(i, conflictMrs, hasFindings, waiting) {
+  if (conflictMrs.length || hasFindings || waiting) return 'bad';
+  if (i.assignedToMe && i.hints.length) return 'warn';
+  const open = i.mrs.filter((m) => m.state === 'opened');
+  if (i.mrs.length && open.every((m) => m.approvedOk && !m.blockers.length)) return 'ok';
+  return '';
+}
+
+/** Полный текст статуса MR для подсказки: короткая подпись на карточке + кто ревьюил и кто апрувнул. */
+function statusHint(m, text) {
+  const a = m.author;
+  const parts = [text];
+  if (a?.state === 'clean' || a?.state === 'resolved') {
+    parts[0] = `${a.state === 'clean' ? 'ревью без замечаний' : 'все замечания решены'}, ждёт апрува`;
+  }
+  if (a?.reviewers?.length) parts.push(`ревьюеры: ${a.reviewers.join(', ')}`);
+  if (m.approvedBy?.length) parts.push(`апрув: ${m.approvedBy.join(', ')}`);
+  return parts.join(' · ');
+}
+
+/** Запуск разработки — только для моих задач, которые ещё не дошли до MR, ревью или тестирования. */
+function canStartDev(i) {
+  return i.assignedToMe && i.statusCategory !== 'done' && !i.mrs.length && !i.level && !/ready|testing|released/i.test(i.status || '');
+}
+
+async function resolveConflict(m, i, go) {
+  try {
+    const r = await api.devConflict(mrForRunner(m, i.key, i.summary));
+    go('dev', { id: r.id });
+  } catch (e) { alert(e.message); }
+}
+
+function IssuePanel({ i, runs, mentions, onClose, onStart, go }) {
+  const [trans, setTrans] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setTrans(null); }, [i.key]);
+
+  async function loadTransitions() {
+    try { setTrans(await api.transitions(i.key)); } catch (e) { alert(e.message); }
+  }
+  async function doTransition(id) {
+    setBusy(true);
+    try { await api.transition(i.key, id); setTrans(null); } catch (e) { alert(e.message); } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="drawer">
+      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <button className="link key" onClick={() => open(i.url)}>{i.key} ↗</button>
+        <button className="small" onClick={onClose}>✕</button>
+      </div>
+      <h3>{i.summary}</h3>
+      <div className="grid2 small">
+        <span className="muted">Статус</span>
+        <span>
+          {i.status}{' '}
+          {!trans && <button className="link small" onClick={loadTransitions}>сменить</button>}
+          {trans && (
+            <select disabled={busy} defaultValue="" onChange={(e) => e.target.value && doTransition(e.target.value)}>
+              <option value="">— перевести в —</option>
+              {trans.map((t) => <option key={t.id} value={t.id}>{t.name}{t.to && t.to !== t.name ? ` → ${t.to}` : ''}</option>)}
+            </select>
+          )}
+        </span>
+        <span className="muted">Исполнитель</span><span>{i.assignee || '—'}</span>
+        <span className="muted">Ревьюеры</span>
+        <span>L1: {i.reviewers.l1 || '—'}{i.reviewers.meL1 ? ' (я)' : ''} · L2: {i.reviewers.l2 || '—'}{i.reviewers.meL2 ? ' (я)' : ''}</span>
+      </div>
+      {(i.hints.length > 0 || reviewFindings(i).total > 0) && (
+        <div>
+          {i.assignedToMe && <FindingsChip i={i} />}
+          {i.hints.map((h) => <Chip key={h.code} tone="warn">{h.text}</Chip>)}
+        </div>
+      )}
+
+      <SummaryBlock issueKey={i.key} />
+
+      <TimeBlock i={i} />
+
+      <div className="section">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <h5 style={{ margin: 0 }}>Merge requests</h5>
+          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+            <FixReviewButton i={i} runs={runs} go={go} />
+            {i.assignedToMe && <SelfReviewButton i={i} run={runs.find((r) => r.line === 'review')} go={go} />}
+            {i.mrs.length > 1 && <OpenAllMrsButton mrs={i.mrs} />}
+          </span>
+        </div>
+        {!i.mrs.length && <div className="muted small">Нет MR в текущем спринте</div>}
+        {i.mrs.map((m) => <MrBox key={m.id} m={m} i={i} go={go} />)}
+      </div>
+
+      {mentions.length > 0 && (
+        <div className="section">
+          <h5>Упоминания</h5>
+          {mentions.map((x) => (
+            <div key={x.id} className="small" style={{ marginBottom: 6 }}>
+              <Chip tone={x.source === 'slack' ? 'vio' : 'or'}>{x.source === 'slack' ? 'Slack' : 'GitLab'}</Chip>
+              <b>{x.title}</b> <span className="faint">{ago(x.ts)}</span>
+              <div className="quote">{x.text}</div>
+              {x.url && <button className="link small" onClick={() => open(x.url)}>открыть ↗</button>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="section">
+        <h5>Claude</h5>
+        {runs.map((r) => (
+          <div key={r.id} className="small" style={{ marginBottom: 4 }}>
+            <Chip tone={RUN_STATUS[r.status]?.[0]}>{RUN_STATUS[r.status]?.[1]}</Chip>
+            {r.line === 'review' ? (r.self ? 'саморевью' : 'ревью') : `линия ${r.line} · ${r.repos?.map((x) => x.name).join(', ')}`} · <button className="link" onClick={() => go('dev', { id: r.id })}>открыть</button>
+          </div>
+        ))}
+        {canStartDev(i) && <button onClick={onStart}>▶ Запустить разработку</button>}
+        {!runs.length && !canStartDev(i) && <div className="muted small">Запусков по задаче нет</div>}
+      </div>
+    </div>
+  );
+}
+
+const SUMMARY_TEXT = {
+  ru: { title: 'Что нужно сделать', loading: 'Claude пересказывает задачу…', refresh: 'Пересказать заново', original: 'Оригинал описания', empty: 'В задаче нет описания' },
+  en: { title: 'What needs to be done', loading: 'Claude is summarizing the task…', refresh: 'Summarize again', original: 'Original description', empty: 'The task has no description' },
+};
+
+function SummaryBlock({ issueKey }) {
+  const [lang, setLang] = useState(() => localStorage.getItem('summaryLang') || 'ru');
+  const [state, setState] = useState({ loading: true });
+  const [showOrig, setShowOrig] = useState(false);
+  const t = SUMMARY_TEXT[lang];
+
+  async function load(force = false) {
+    setState((s) => ({ ...s, loading: true, error: null }));
+    try {
+      const r = await api.summary(issueKey, lang, force);
+      setState({ ...r, forKey: `${issueKey}:${lang}` });
+    } catch (e) {
+      setState({ error: e.message });
+    }
+  }
+  useEffect(() => { setShowOrig(false); load(false); }, [issueKey, lang]);
+
+  function switchLang(l) {
+    localStorage.setItem('summaryLang', l);
+    setLang(l);
+  }
+
+  const fresh = state.forKey === `${issueKey}:${lang}`;
+  return (
+    <div className="section">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+        <h5 style={{ margin: 0 }}>{t.title}</h5>
+        <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {fresh && !state.loading && <button className="link xs" onClick={() => load(true)}>{t.refresh}</button>}
+          <span className="seg">
+            {['ru', 'en'].map((l) => <button key={l} className={`small ${lang === l ? 'on' : ''}`} onClick={() => switchLang(l)}>{l.toUpperCase()}</button>)}
+          </span>
+        </span>
+      </div>
+      {state.loading && !fresh && <div className="muted small">{t.loading}</div>}
+      {state.error && <div className="bad small">{state.error}</div>}
+      {fresh && <div className={`summary ${state.loading ? 'stale' : ''}`}>{renderMd(state.summary)}</div>}
+      {fresh && state.loading && <div className="muted xs">{t.loading}</div>}
+      {fresh && (
+        state.description
+          ? <>
+              <button className="link xs" style={{ marginTop: 6 }} onClick={() => setShowOrig(!showOrig)}>{showOrig ? '▾' : '▸'} {t.original}</button>
+              {showOrig && <div className="original">{state.description}</div>}
+            </>
+          : <div className="faint xs" style={{ marginTop: 6 }}>{t.empty}</div>
+      )}
+    </div>
+  );
+}
+
+
+function TimeBlock({ i }) {
+  const t = i.time;
+  const [val, setVal] = useState('');
+  const [comment, setComment] = useState('');
+  const [msg, setMsg] = useState('');
+  useEffect(() => { setVal(''); setComment(''); setMsg(''); }, [i.key]);
+  async function log() {
+    try { setMsg(await api.worklog(i.key, val, comment)); setVal(''); setComment(''); } catch (e) { setMsg(e.message); }
+  }
+  return (
+    <div className="section">
+      <h5>Время</h5>
+      <div className="small" style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <span>{t.est ? `оценка ${fmtDur(t.est)}` : 'без оценки'}</span>
+        <span className={t.over ? 'bad' : ''}>потрачено {fmtDur(t.spent)}{t.over ? ` · +${fmtDur(t.spent - t.est)}` : ''}</span>
+      </div>
+      <Bar percent={t.percent} over={t.over} />
+      {t.claudeSeconds > 0 && <div className="muted xs">из них агент Claude работал {fmtDur(t.claudeSeconds)}</div>}
+      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+        <input style={{ width: 90 }} placeholder="1h 30m" value={val} onChange={(e) => setVal(e.target.value)} />
+        <input style={{ flex: 1 }} placeholder="Что сделано" value={comment} onChange={(e) => setComment(e.target.value)} />
+        <button className="small" onClick={log} disabled={!val}>Залогировать</button>
+        {t.claudeSeconds > 0 && <button className="small" title="Подставить время работы Claude" onClick={() => setVal(jiraDur(t.claudeSeconds))}>+ время Claude</button>}
+      </div>
+      {msg && <div className="xs muted" style={{ marginTop: 4 }}>{msg}</div>}
+    </div>
+  );
+}
+
+export function MrBox({ m, i, go, showBots = true, showHumans = true }) {
+  const [tone, text] = mrStatus(m);
+  const a = m.author;
+  const self = a?.selfFindings || [];
+  const threads = a ? [...(showHumans ? [...self, ...a.todo, ...a.general] : []), ...(showBots ? a.botOpen : [])] : [];
+  const [picked, setPicked] = useState(() => new Set());
+  // по умолчанию отмечены находки агентов (саморевью и Duo); замечания людей — только вручную
+  useEffect(() => { setPicked(new Set([...self, ...(a?.botOpen || [])].map((t) => t.id))); }, [m.id, m.updatedAt]);
+  const conflict = m.blockers.some((b) => b.code === 'conflict');
+
+  async function giveToClaude() {
+    const list = threads.filter((t) => picked.has(t.id));
+    if (!list.length) return alert('Отметьте замечания для Claude');
+    try { const r = await api.devThreads(mrForRunner(m, i.key, i.summary), list); go('dev', { id: r.id }); } catch (e) { alert(e.message); }
+  }
+
+  return (
+    <div className="mrbox">
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+        <button className="link" onClick={() => open(m.url)}>{m.ref} ↗</button>
+        <span className={`small ${tone === 'neu' ? 'muted' : tone}`}>{text}</span>
+      </div>
+      <div className="xs muted">{m.source_branch} → {m.target_branch}{m.mine ? '' : ` · ${m.authorName}`}{m.approvedBy?.length ? ` · approved: ${m.approvedBy.join(', ')}` : ''}</div>
+      {m.dependsOn && <Chip tone="warn">цепочка: нацелен на ветку {m.dependsOn.join(', ')}</Chip>}
+      {m.mine && m.state === 'opened' && m.mrReview && (
+        m.mrReview.current
+          ? <Chip tone="ok" title="mr-review Summary новее последнего коммита — merge-gate пройдёт">mr-review ✓</Chip>
+          : <Chip tone="warn" title={m.mrReview.lastSummaryAt ? 'После последнего mr-review были новые коммиты' : 'mr-review по MR ещё не запускали'}>нет mr-review на текущей ревизии</Chip>
+      )}
+      {m.blockers.map((b) => <Chip key={b.code} tone="bad">{b.text}</Chip>)}
+      {a?.waiting.length > 0 && <Chip tone="warn">{a.waiting.length} отвечено, ждут ревьюера</Chip>}
+      {threads.map((t) => (
+        <div className="thread" key={t.id}>
+          <input type="checkbox" checked={picked.has(t.id)} onChange={(e) => {
+            const s = new Set(picked);
+            e.target.checked ? s.add(t.id) : s.delete(t.id);
+            setPicked(s);
+          }} />
+          <div style={{ flex: 1 }}>
+            {self.includes(t)
+              ? <Chip tone={['critical', 'major'].includes(t.severity) ? 'bad' : 'warn'}>mr-review · {t.severity}</Chip>
+              : <Chip tone={a.botOpen.includes(t) ? 'vio' : 'bad'}>{a.botOpen.includes(t) ? 'Duo' : t.authorName}{t.severity ? ` · ${t.severity}` : ''}</Chip>}
+            {t.file && <span className="faint xs filepath">{t.file}{t.line ? `:${t.line}` : ''}</span>}
+            <div className="body">{t.body.slice(0, 500)}</div>
+            {t.lastBody && <div className="xs muted">↳ {t.lastAuthorName}: {t.lastBody.slice(0, 200)}</div>}
+          </div>
+        </div>
+      ))}
+      {m.review && (m.review.replied.length > 0 || m.review.waiting.length > 0) && (
+        <div className="xs muted" style={{ marginTop: 4 }}>
+          мои треды: автор ответил {m.review.replied.length}, ждут автора {m.review.waiting.length}
+        </div>
+      )}
+      {m.state === 'opened' && (m.mine) && (
+        <div className="cardacts">
+          {conflict && <button className="small" onClick={() => resolveConflict(m, i, go)}>Разрешить конфликт</button>}
+          {threads.length > 0 && <button className="small" onClick={giveToClaude}>Отдать Claude ({picked.size})</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StartDialog({ issue, settings, onClose, go }) {
+  const project = useMemo(() => (settings?.projects || []).find((p) => p.jiraProject === issue.key.split('-')[0]), [settings, issue.key]);
+  const [lines, setLines] = useState(() => (project?.lines?.length ? [project.lines[0]] : []));
+  const [repos, setRepos] = useState(() => new Set((project?.repos || []).filter((r) => r.defaultOn).map((r) => r.name)));
+  const [err, setErr] = useState('');
+
+  if (!project) {
+    return (
+      <Modal onClose={onClose}>
+        <h3>{issue.key}</h3>
+        <p>Проект {issue.key.split('-')[0]} не описан в настройках: добавьте его репозитории в Настройки → Проекты.</p>
+        <button onClick={() => { onClose(); go('settings'); }}>К настройкам</button>
+      </Modal>
+    );
+  }
+  const missing = project.repos.filter((r) => repos.has(r.name) && !r.path);
+  const toggleLine = (l) => setLines(lines.includes(l) ? lines.filter((x) => x !== l) : [...lines, l]);
+
+  async function start() {
+    setErr('');
+    try {
+      const res = await api.devStartTask(issue.key, lines, [...repos], issue.summary);
+      onClose();
+      go('dev', { id: res[0]?.id });
+    } catch (e) { setErr(e.message); }
+  }
+
+  return (
+    <Modal onClose={onClose}>
+      <h3><span className="key">{issue.key}</span> {issue.summary}</h3>
+      <div className="grid2">
+        <span className="muted">Целевая ветка</span>
+        <span>{project.lines.map((l) => <Chip key={l} tone={lines.includes(l) ? 'acc' : 'neu'} onClick={() => toggleLine(l)}>{l}</Chip>)}</span>
+        <span className="muted">Репозитории</span>
+        <span>
+          {project.repos.map((r) => (
+            <label key={r.name} style={{ marginRight: 12, whiteSpace: 'nowrap' }}>
+              <input type="checkbox" checked={repos.has(r.name)} onChange={(e) => {
+                const s = new Set(repos);
+                e.target.checked ? s.add(r.name) : s.delete(r.name);
+                setRepos(s);
+              }} /> {r.name}
+            </label>
+          ))}
+        </span>
+        <span className="muted">Ветки</span>
+        <span className="small">{lines.map((l) => project.branchTemplate.replace('{key}', issue.key).replace('{line}', l)).join(', ') || '—'} · отдельный worktree на репозиторий</span>
+        <span className="muted">После</span>
+        <span className="small muted">тесты зелёные → коммит → push и MR только по твоей кнопке</span>
+        <span className="muted">Оценка</span><span className="small">{issue.time.est ? fmtDur(issue.time.est) : 'нет'}</span>
+      </div>
+      {missing.length > 0 && <div className="err" style={{ margin: '10px 0 0' }}>Не указан путь к локальному клону: {missing.map((r) => r.name).join(', ')}</div>}
+      {err && <div className="err" style={{ margin: '10px 0 0' }}>{err}</div>}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+        <button onClick={onClose}>Отмена</button>
+        <button className="primary" disabled={!lines.length || !repos.size || missing.length > 0} onClick={start}>Запустить Claude</button>
+      </div>
+    </Modal>
+  );
+}

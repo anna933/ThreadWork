@@ -1,0 +1,98 @@
+const { app, safeStorage } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULTS = {
+  jira: {
+    baseUrl: 'https://netevia.atlassian.net', email: '', boardId: 5, boardName: 'Netevia', onlyMine: false,
+    // Поля ревьюеров L1/L2 по проектам (как в skill code-review-board)
+    reviewerFields: { NHQ: ['customfield_10557', 'customfield_10558'], SAM: ['customfield_10640', 'customfield_10641'] },
+  },
+  gitlab: { host: 'git.netevia.dev', group: 'hq', bots: ['GitLabDuo'] },
+  slack: { enabled: false },
+  // Где искать клоны репозиториев для ревью MR, которых нет в настройках проектов
+  review: { reposDir: '' },
+  // Отчёт к дейлику: по будням строго в 7:00 EST (UTC−5 круглый год, без перехода на летнее время)
+  daily: { enabled: true, time: '07:00', timezone: 'Etc/GMT+5', weekdaysOnly: true, useClaude: true },
+  // Проект Jira → линии (целевые ветки) и репозитории. bases: линия → целевая ветка в этом репозитории.
+  projects: [
+    {
+      jiraProject: 'NHQ',
+      lines: ['hq', 'dev'],
+      branchTemplate: '{key}-{line}',
+      repos: [
+        { name: 'hq', gitlab: 'hq/hq', path: '', bases: { hq: 'hq', dev: 'dev' }, testCommand: '', defaultOn: true },
+        { name: 'hq.tests', gitlab: 'hq/hq.tests', path: '', bases: { hq: 'hq', dev: 'main' }, testCommand: 'dotnet test', defaultOn: true },
+      ],
+    },
+  ],
+  dev: {
+    worktreesDir: '',
+    claudePath: 'claude',
+    model: '',
+    summaryModel: 'haiku',
+    permissionMode: 'acceptEdits',
+    allowedTools: 'Bash(git:*) Bash(glab:*) Bash(dotnet:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(yarn:*) Bash(pnpm:*)',
+    extraInstructions: '',
+  },
+  pollMinutes: 3,
+  // Оформление: theme — system | light | dark; gender — f | m | '' (нейтрально): род в сообщениях о разработчике
+  ui: { theme: 'system', gender: '' },
+};
+
+function dir() { return app.getPath('userData'); }
+function file(name) { return path.join(dir(), name); }
+
+function readJson(name, fallback) {
+  try { return JSON.parse(fs.readFileSync(file(name), 'utf8')); } catch { return fallback; }
+}
+function writeJson(name, data) {
+  fs.mkdirSync(dir(), { recursive: true });
+  const tmp = file(name) + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  fs.renameSync(tmp, file(name));
+}
+
+function merge(def, val) {
+  if (Array.isArray(def)) return Array.isArray(val) ? val : def;
+  if (def && typeof def === 'object') {
+    const out = { ...def };
+    for (const k of Object.keys(val || {})) out[k] = k in def ? merge(def[k], val[k]) : val[k];
+    return out;
+  }
+  return val === undefined ? def : val;
+}
+
+function getSettings() {
+  const s = merge(DEFAULTS, readJson('settings.json', {}));
+  if (!s.dev.worktreesDir) s.dev.worktreesDir = path.join(app.getPath('home'), 'threadwork-worktrees');
+  if (!s.review.reposDir) {
+    // по умолчанию — папка, где лежит клон первого репозитория проекта (D:\source\repos\SalesCentral → D:\source\repos)
+    const first = s.projects.flatMap((p) => p.repos).find((r) => r.path)?.path;
+    s.review.reposDir = first ? path.dirname(first) : path.join(app.getPath('home'), 'source', 'repos');
+  }
+  return s;
+}
+function setSettings(s) { writeJson('settings.json', s); return getSettings(); }
+
+// Токен Jira хранится зашифрованным через DPAPI (safeStorage), не в settings.json
+function setSecret(name, value) {
+  const secrets = readJson('secrets.json', {});
+  if (!value) delete secrets[name];
+  else if (safeStorage.isEncryptionAvailable()) secrets[name] = { enc: safeStorage.encryptString(value).toString('base64') };
+  else secrets[name] = { plain: value };
+  writeJson('secrets.json', secrets);
+}
+function getSecret(name) {
+  const v = readJson('secrets.json', {})[name];
+  if (!v) return '';
+  if (v.enc) return safeStorage.decryptString(Buffer.from(v.enc, 'base64'));
+  return v.plain || '';
+}
+function hasSecret(name) { return !!readJson('secrets.json', {})[name]; }
+
+// Произвольное состояние: просмотренные MR, история запусков
+function getState(name, fallback) { return readJson(`${name}.json`, fallback); }
+function setState(name, data) { writeJson(`${name}.json`, data); }
+
+module.exports = { getSettings, setSettings, setSecret, getSecret, hasSecret, getState, setState, DEFAULTS };

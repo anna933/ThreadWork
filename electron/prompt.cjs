@@ -1,0 +1,160 @@
+// Промпты для Claude Code: новая задача, разрешение конфликта, исправление замечаний.
+
+function reposBlock(repos, line) {
+  return repos.map((r) => `- \`${r.name}/\` — ${r.gitlab}, ветка \`${r.branch}\` от \`origin/${r.base}\`${r.testCommand ? `, тесты: \`${r.testCommand}\`` : ''}`).join('\n');
+}
+
+// Вопросы к человеку: приложение ищет такие строки в итоговом отчёте и присылает уведомление
+const QUESTION_RULE = 'Если для продолжения нужно решение человека (замечание непонятно, требования противоречат друг другу, есть несколько равноценных вариантов) — не угадывай. В самом конце итогового ответа выведи каждый вопрос отдельной строкой, начиная её ровно с «QUESTION: ». Не задавай вопросы никаким другим способом. Человек ответит сообщением в эту же сессию.';
+
+const COMMON_RULES = [
+  'Параллельно в других папках могут работать другие агенты над другими задачами — не трогай ничего вне текущей папки.',
+  'Не пушь и не создавай MR: это сделает человек кнопкой после проверки.',
+  'Не пиши комментарии в GitLab и Jira, не резолвь треды, не меняй статусы задач.',
+];
+
+/**
+ * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
+ * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом.
+ */
+function taskPrompt({ issue, line, repos, dev, skill, answers, model }) {
+  const f = issue.fields || {};
+  const L = [];
+  L.push(`Разработай задачу Jira ${issue.key}: ${f.summary}`);
+  L.push(`Тип: ${f.issuetype?.name || '-'} · Приоритет: ${f.priority?.name || '-'} · Статус: ${f.status?.name || '-'} · Линия: ${line}`);
+  if (f.parent) L.push(`Родительская задача: ${f.parent.key} ${f.parent.fields?.summary || ''}`);
+  if (f.labels?.length) L.push(`Метки: ${f.labels.join(', ')}`);
+  L.push('', '## Описание', f.description?.trim() || '(описания нет — ориентируйся на заголовок)');
+  if (f.subtasks?.length) {
+    L.push('', '## Подзадачи');
+    for (const s of f.subtasks) L.push(`- ${s.key} [${s.fields?.status?.name}] ${s.fields?.summary}`);
+  }
+  const links = (f.issuelinks || []).map((l) => {
+    const o = l.outwardIssue || l.inwardIssue;
+    return o ? `- ${l.outwardIssue ? l.type?.outward : l.type?.inward} ${o.key}: ${o.fields?.summary}` : null;
+  }).filter(Boolean);
+  if (links.length) L.push('', '## Связанные задачи', ...links);
+  const comments = f.comment?.comments || [];
+  if (comments.length) {
+    L.push('', '## Комментарии в Jira (последние)');
+    for (const c of comments.slice(-8)) L.push(`- ${c.author?.displayName}: ${String(c.body).trim().slice(0, 1500)}`);
+  }
+  L.push('', '## Рабочее место (подпапки текущей папки, каждая — отдельный git worktree на ветке задачи)', reposBlock(repos, line));
+  L.push('Параллельно в других папках работают другие агенты над другими задачами — не трогай ничего вне текущей папки.');
+  if (answers?.trim()) L.push('', '## Ответы разработчика на вопросы по задаче', answers.trim(), 'Считай их частью требований (они важнее описания).');
+  if (model) L.push('', `Модель для разработки выбрана анализом задач: ${model}. Модели субагентов по фазам — по матрице models.md, как велит skill.`);
+  if (dev.extraInstructions?.trim()) L.push('', '## Дополнительные указания', dev.extraInstructions.trim());
+  if (skill) {
+    L.push('', '---', '', 'Выполни задачу по skill `threadwork-develop` — его текст ниже, следуй ему полностью: шаги, readiness gate, тесты, push и создание MR.', '', skill);
+  } else {
+    // запасной вариант, если файла skill нет
+    L.push('', '## Как работать', 'Изучи код и CLAUDE.md, реализуй задачу с тестами, собери и прогони тесты, закоммить, запушь ветку и создай MR (`glab mr create`).', QUESTION_RULE);
+  }
+  return L.join('\n');
+}
+
+function conflictPrompt({ key, mr, repo }) {
+  return [
+    `MR ${mr.ref} (${key}) нельзя смержить: ветка \`${mr.source_branch}\` конфликтует с \`${mr.target_branch}\`.`,
+    `Работай в подпапке \`${repo.name}/\`.`,
+    '',
+    '1. `git fetch origin` и `git merge origin/' + mr.target_branch + '` (именно merge, не rebase — чтобы не нужен был force-push).',
+    '2. Разреши конфликты, сохранив смысл обеих сторон: изменения задачи и то, что пришло в целевую ветку. Если сторону выбрать нельзя без человека — выбери наиболее безопасный вариант и опиши в отчёте.',
+    '3. Собери проект и прогони тесты, связанные с затронутыми файлами (а если есть подпапка с тестами — и их). Чини, пока не станет зелёным.',
+    '4. Закоммить merge-коммит.',
+    ...COMMON_RULES.map((r) => `- ${r}`),
+    '',
+    'В конце коротко: какие файлы конфликтовали, как разрешено, результат тестов.',
+    QUESTION_RULE,
+  ].join('\n');
+}
+
+function threadsPrompt({ key, mr, repo, threads }) {
+  const L = [
+    `К MR ${mr.ref} (${key}, ветка \`${mr.source_branch}\`) есть нерешённые замечания. Работай в подпапке \`${repo.name}/\`.`,
+    '',
+    '## Замечания',
+  ];
+  threads.forEach((t, i) => {
+    L.push(`${i + 1}. ${t.authorName}${t.file ? ` — ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`);
+    L.push(t.body.split('\n').map((s) => '   > ' + s).join('\n'));
+    if (t.lastBody) L.push(`   Последний ответ (${t.lastAuthorName}): ${t.lastBody.replace(/\n/g, ' ')}`);
+  });
+  L.push('', '## Как работать');
+  L.push('1. Сначала `git pull --ff-only`, чтобы быть на последнем коммите ветки.');
+  L.push('2. По каждому замечанию: если оно по делу — исправь; если не согласен(на) или оно уже исправлено — не меняй код и объясни почему в отчёте.');
+  L.push('3. Обнови тесты, если поведение меняется. Собери и прогони тесты.');
+  L.push(`4. Закоммить с сообщением вида \`${key} review fixes\`.`);
+  L.push(...COMMON_RULES.map((r) => `- ${r}`));
+  L.push('', 'В конце — по пунктам: номер замечания → исправлено / не исправлено и почему. Этот текст человек использует как ответы в тредах.');
+  L.push(QUESTION_RULE);
+  return L.join('\n');
+}
+
+/**
+ * Исправить замечания ревьюеров по всем MR задачи, запушить ветки и ответить в каждом треде GitLab.
+ * items: [{ mr, repo: { name, branch, base }, threads }]
+ */
+function reviewFixPrompt({ key, items, host }) {
+  const L = [
+    `По MR задачи ${key} ревьюеры оставили замечания, которые ждут ответа автора. Пройди по каждому: исправь, если оно по делу, и ответь в его треде в GitLab.`,
+    'Если в этой сессии ты уже разрабатывал(а) задачу — опирайся на то, что знаешь о ней.',
+    '',
+  ];
+  let n = 0;
+  for (const it of items) {
+    const enc = encodeURIComponent(it.mr.projectPath);
+    L.push(`## Подпапка \`${it.repo.name}/\` — MR ${it.mr.ref} (${it.mr.url})`);
+    L.push(`Ветка \`${it.mr.source_branch}\` → \`${it.mr.target_branch}\`. API треда: \`projects/${enc}/merge_requests/${it.mr.iid}/discussions/<discussion_id>/notes\``);
+    for (const t of it.threads) {
+      n++;
+      L.push('', `${n}. discussion_id \`${t.id}\` · ${t.authorName}${t.severity ? ` · ${t.severity}` : ''}${t.file ? ` · ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`);
+      L.push(String(t.body).split('\n').map((s) => '   > ' + s).join('\n'));
+      if (t.lastBody) L.push(`   Последний ответ в треде (${t.lastAuthorName}): ${t.lastBody.replace(/\s+/g, ' ')}`);
+    }
+    L.push('');
+  }
+  L.push('## Как работать');
+  L.push('1. В каждой подпапке сначала `git pull --ff-only`, чтобы быть на последнем коммите ветки MR.');
+  L.push('2. По каждому замечанию: если оно по делу — исправь; если не согласен(на) или оно уже исправлено — код не меняй.');
+  L.push('   Если замечание непонятно или требует решения человека — не угадывай: в этот тред не отвечай, а задай вопрос (правило ниже).');
+  L.push('3. Обнови тесты, если поведение меняется. Собери проект и прогони тесты, добейся зелёного.');
+  L.push(`4. Закоммить в каждой изменённой подпапке (\`${key} review fixes\`) и запушь ветку MR обычным \`git push\` — без --force, без новых веток и MR.`);
+  L.push('5. После пуша ответь в каждом обработанном треде — одна заметка в тред, на языке замечания, коротко и по делу:');
+  L.push('   исправлено → что изменено и короткий хеш коммита; не исправлено → почему (аргумент, а не «не согласен»).');
+  L.push(`   Команда: \`glab api --hostname ${host} -X POST "projects/<проект>/merge_requests/<iid>/discussions/<discussion_id>/notes" -f "body=<текст>"\` (путь проекта и iid — в заголовке MR выше).`);
+  L.push('   Треды не резолвь — это делает ревьюер. Не пиши в треды, по которым есть вопрос к человеку.');
+  L.push('6. Не меняй статусы задач в Jira и ничего не делай вне указанных подпапок.');
+  L.push('', '## В конце');
+  L.push('Отчёт по-русски по пунктам: номер замечания → исправлено (коммит) / не исправлено (почему) / вопрос. Отдельно: что запушено и результат тестов.');
+  L.push(QUESTION_RULE);
+  return L.join('\n');
+}
+
+/**
+ * Повторный раунд ревью: мои прежние нерешённые замечания — проверить на текущем коде,
+ * исправленные резолвить, неисправленные дописать. Вставляется перед текстом /mr-review.
+ */
+function recheckSection({ mr, threads, host }) {
+  if (!threads.length) return '';
+  const api = `projects/${encodeURIComponent(mr.projectPath)}/merge_requests/${mr.iid}/discussions`;
+  const L = [
+    '## Повторный раунд: мои прежние замечания',
+    `В этом MR остались мои нерешённые замечания (${threads.length}). Сделай это ПОСЛЕ шага 6 (worktree на последнем коммите MR) и ДО поиска новых замечаний:`,
+    '',
+  ];
+  threads.forEach((t, i) => {
+    L.push(`${i + 1}. discussion_id \`${t.id}\`${t.file ? ` · ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`);
+    L.push(String(t.body).split('\n').map((s) => '   > ' + s).join('\n'));
+    if (t.lastBody && t.lastAuthorName) L.push(`   Последний ответ (${t.lastAuthorName}): ${t.lastBody.replace(/\s+/g, ' ')}`);
+  });
+  L.push('');
+  L.push('Для каждого замечания посмотри текущий код и ответ автора:');
+  L.push(`- исправлено (или автор убедительно объяснил, почему так и надо) — резолвь тред: \`glab api --hostname ${host} -X PUT "${api}/<discussion_id>?resolved=true"\`;`);
+  L.push(`- не исправлено или исправлено частично — один ответ в тред, что именно осталось и почему это важно: \`glab api --hostname ${host} -X POST "${api}/<discussion_id>/notes" -f "body=mr-review: <текст>"\`. Тред не резолвь.`);
+  L.push('Эти замечания при дедупликации (шаг 8) считаются уже поднятыми — не публикуй их заново. В Summary (шаг 12) добавь: сколько прежних замечаний резолвлено и сколько осталось.');
+  L.push('');
+  return L.join('\n');
+}
+
+module.exports = { taskPrompt, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection };

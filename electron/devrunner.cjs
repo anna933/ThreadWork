@@ -1,0 +1,900 @@
+const { spawn, execFile } = require('child_process');
+const { app } = require('electron');
+const { EventEmitter } = require('events');
+const fs = require('fs');
+const path = require('path');
+const store = require('./store.cjs');
+const jira = require('./jira.cjs');
+const gitlab = require('./gitlab.cjs');
+const prompts = require('./prompt.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings } = require('./logic.cjs');
+
+// /mr-review спрашивает через AskUserQuestion, а в фоне спросить некого — передаём заранее данное разрешение.
+// Одной строкой и без %: аргумент идёт через cmd.exe.
+const REVIEW_SYSTEM_PROMPT = [
+  'This is a non-interactive run started from the ThreadWork desktop app; AskUserQuestion is unavailable and nobody will answer questions.',
+  'The user has pre-authorized posting: at step 9 of /mr-review choose "Post all" and post every finding without asking;',
+  'at step 12 post the Summary note, re-run the merge gate, then remove the review worktree (the "Remove worktree" option) without asking.',
+  'Never switch the branch of the main working tree. If something is unclear, make the safest reasonable choice and mention it in the final report.',
+  'Other reviews may run in parallel in this same clone: if a git command fails because a .lock file exists or another git process is running, wait a few seconds and retry the same command, up to 3 times.',
+  'Finish with a short report in Russian: how many findings by severity were posted, the verdict, and the MR link.',
+].join(' ');
+// Сборка и тесты .NET Framework из skill threadwork-develop (MSBuild, vstest) — добавляются к разрешённым командам разработки
+const DEV_EXTRA_TOOLS = 'Bash(MSBuild.exe:*) Bash(msbuild:*) Bash(vstest.console.exe:*) Bash(nuget:*) Bash(cd:*) Bash(ls:*) Bash(cat:*)';
+
+/** Текст skill threadwork-develop без frontmatter: сначала пользовательская версия (~/.claude/skills), потом встроенная. */
+function loadSkill() {
+  const candidates = [
+    path.join(require('os').homedir(), '.claude', 'skills', 'threadwork-develop', 'SKILL.md'),
+    path.join(__dirname, '..', 'skills', 'threadwork-develop', 'SKILL.md'),
+  ];
+  for (const p of candidates) {
+    try { return fs.readFileSync(p, 'utf8').replace(/^---[\s\S]*?\n---\s*\n/, '').trim(); } catch { /* следующий */ }
+  }
+  return '';
+}
+
+// Раунд 3+ ревью: новые замечания не публикуются, а возвращаются человеку на решение (одной строкой, без %: идёт через cmd.exe)
+const REVIEW_ASK_SYSTEM_PROMPT = [
+  'This is a non-interactive run started from the ThreadWork desktop app; AskUserQuestion is unavailable and nobody will answer questions.',
+  'This MR already had two or more review rounds, so NEW findings must NOT be posted automatically: the human decides.',
+  'Do the follow-up recheck of the earlier threads as instructed (resolve fixed ones, reply on unfixed ones) - that part is pre-authorized.',
+  'Then: if there are NO new findings, post the Summary note and re-run the merge gate (step 12) and remove the review worktree.',
+  'If there ARE new findings: post none of them, do not post the Summary, keep the review worktree, and end your answer with a fenced json block',
+  '{"findings":[{"severity":"critical|major|minor|trivial","file":"path or empty","line":123,"title":"short title","body":"the exact comment body you would post, starting with mr-review [severity]"}]} and stop.',
+  'Never switch the branch of the main working tree. Report in Russian.',
+].join(' ');
+
+const REVIEW_TOOLS = 'Bash(glab mr view:*),Bash(glab api:*),Bash(glab mr note:*),Bash(git fetch:*),Bash(git worktree:*),Bash(git remote:*),Bash(git submodule:*),Bash(git checkout --detach:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(git log:*),Bash(jq:*),Bash(grep:*),Bash(cd:*),Read,Grep,Glob';
+
+const MAX_LOG = 1000;
+const isWin = process.platform === 'win32';
+const ACTIVE = ['preparing', 'running'];
+
+function run(cmd, args, cwd) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(`${cmd} ${args.join(' ')}: ${(stderr || err.message).trim().slice(0, 800)}`));
+      resolve(stdout.trim());
+    });
+  });
+}
+const git = (cwd, args) => run('git', ['-C', cwd, ...args]);
+
+/** Удалить папку целиком, включая read-only файлы git на Windows. */
+function rmForce(dir) {
+  if (!fs.existsSync(dir)) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    const walk = (p) => {
+      for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+        const f = path.join(p, e.name);
+        try { fs.chmodSync(f, 0o666); } catch { /* ignore */ }
+        if (e.isDirectory()) walk(f);
+      }
+    };
+    walk(dir);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/** Итог одного процесса Claude → статус запуска. */
+function statusOf(out) {
+  if (out.stopped) return 'stopped';
+  if (out.result) return out.result.isError ? 'failed' : 'done';
+  return out.code === 0 ? 'done' : 'failed';
+}
+const gitOk = (cwd, args) => git(cwd, args).then(() => true, () => false);
+
+/**
+ * Рабочее место агента = задача + линия (hq/dev): папка worktreesDir/KEY-line с подпапкой на каждый репозиторий.
+ * Все запуски по этой задаче и линии (разработка, конфликт, замечания, уточнения) идут в одной сессии Claude.
+ */
+class DevRunner extends EventEmitter {
+  constructor() {
+    super();
+    this.runs = new Map();
+    this.procs = new Map();
+    for (const r of store.getState('runs', [])) {
+      if (ACTIVE.includes(r.status) || r.status === 'queued') r.status = 'interrupted';
+      r.pending = null;
+      this.runs.set(r.id, r);
+    }
+  }
+
+  list() { return [...this.runs.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)); }
+  get(id) { return this.runs.get(id); }
+  activeCount() { return [...this.runs.values()].filter((r) => ACTIVE.includes(r.status)).length; }
+
+  /** Сколько секунд агент работал по задаче (для блока «Время»). */
+  agentSecondsByKey() {
+    const out = {};
+    for (const r of this.runs.values()) out[r.key] = (out[r.key] || 0) + Math.round((r.agentMs || 0) / 1000);
+    return out;
+  }
+
+  touch(r) {
+    r.updatedAt = Date.now();
+    this.emit('update', this.summary(r));
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => store.setState('runs', this.list()), 1000);
+  }
+
+  /** Без полного лога — для списков. */
+  summary(r) {
+    const { log, ...rest } = r;
+    return { ...rest, logSize: log.length };
+  }
+
+  log(r, entry) {
+    r.log.push({ t: Date.now(), ...entry });
+    if (r.log.length > MAX_LOG) r.log.splice(0, r.log.length - MAX_LOG);
+    if (entry.kind === 'text' || entry.kind === 'result') r.lastText = entry.text.slice(0, 400);
+    this.touch(r);
+  }
+
+  ensureRun(key, line, summary) {
+    const id = `${key}@${line}`;
+    let r = this.runs.get(id);
+    if (!r) {
+      const dir = path.join(store.getSettings().dev.worktreesDir, `${key}-${line}`);
+      r = { id, key, line, summary: summary || '', dir, repos: [], log: [], createdAt: Date.now(), status: 'idle', agentMs: 0, costUsd: 0 };
+      this.runs.set(id, r);
+    }
+    if (summary) r.summary = summary;
+    return r;
+  }
+
+  enqueue(r, job, note) {
+    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${r.key} (${r.line}) агент уже занят — дождитесь окончания или остановите`);
+    r.pending = job;
+    r.kind = job.kind;
+    r.status = 'queued';
+    r.error = null;
+    r.stopRequested = false;
+    r.needsAnswer = false; // ответ или новое задание снимают «ждёт ответа»
+    r.questions = [];
+    if (job.kind === 'review') { r.approvalAsks = []; r.findingAsks = []; }
+    r.report = '';
+    this.log(r, { kind: 'user', text: note });
+    this.pump();
+    return this.summary(r);
+  }
+
+  /**
+   * Новая разработка задачи: по линии (hq/dev) на каждую выбранную, в выбранных репозиториях.
+   * opts.model — модель, выбранная анализом; opts.answers — ответы разработчика на вопросы анализа.
+   */
+  startTask(key, lines, repoNames, summary, opts = {}) {
+    return lines.map((line) => {
+      const r = this.ensureRun(key, line, summary);
+      if (opts.model !== undefined) r.model = opts.model || '';
+      return this.enqueue(r, { kind: 'task', repoNames, model: opts.model, answers: opts.answers || '' },
+        `Разработка задачи (${line}): ${repoNames.join(', ')}${opts.model ? ` · модель ${opts.model}` : ''}`);
+    });
+  }
+
+  /** Разрешить конфликт MR с целевой веткой. mr: { key, ref, projectPath, source_branch, target_branch } */
+  resolveConflict(mr) {
+    const { project, repo } = this.repoForMr(mr);
+    const line = lineForTarget(repo, mr.target_branch);
+    return this.enqueue(this.ensureRun(mr.key, line, mr.summary), { kind: 'conflict', mr, repoName: repo.name, project },
+      `Разрешить конфликт ${mr.ref} с ${mr.target_branch}`);
+  }
+
+  /** Исправить замечания по MR. threads — выбранные треды (обычно от Duo). */
+  fixThreads(mr, threads) {
+    const { repo } = this.repoForMr(mr);
+    const line = lineForTarget(repo, mr.target_branch);
+    return this.enqueue(this.ensureRun(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name },
+      `Исправить ${threads.length} замечани${threads.length === 1 ? 'е' : 'й'} в ${mr.ref}`);
+  }
+
+  /** Ревью всех MR задачи командой /mr-review с публикацией замечаний. mrs: [{ key, ref, url, projectPath, ... }] */
+  startReview(key, summary, mrs, model, self = false) {
+    const id = `review:${key}`;
+    let r = this.runs.get(id);
+    if (!r) {
+      r = { id, key, line: 'review', kind: 'review', summary: summary || '', dir: null, repos: [], log: [], createdAt: Date.now(), status: 'idle', agentMs: 0, costUsd: 0 };
+      this.runs.set(id, r);
+    }
+    if (summary) r.summary = summary;
+    r.self = !!self;
+    return this.enqueue(r, { kind: 'review', mrs, model: model || '' },
+      `${self ? 'Саморевью' : 'Ревью'} (параллельно): ${mrs.map((m) => m.ref).join(', ')} · модель: ${model || 'по умолчанию Claude Code'}`);
+  }
+
+  /** Корень локального клона, из которого /mr-review может ревьюить MR (сам проект или его сабмодуль). */
+  async reviewRoot(mr) {
+    const project = projectForIssue(store.getSettings().projects, mr.key);
+    const target = normalizeRepoUrl(mr.projectPath);
+    const paths = [...new Set((project?.repos || []).map((x) => x.path).filter((p) => p && fs.existsSync(p)))];
+    for (const p of paths) {
+      const origin = normalizeRepoUrl(await git(p, ['remote', 'get-url', 'origin']).catch(() => ''));
+      if (origin === target) return p;
+      let gm = '';
+      try { gm = fs.readFileSync(path.join(p, '.gitmodules'), 'utf8'); } catch { /* нет сабмодулей */ }
+      if (submoduleProjects(gm, origin).includes(target)) return p;
+    }
+    return null;
+  }
+
+  /** Клон репозитория в папке с проектами (вложенность до 2 уровней), у которого origin = projectPath. */
+  async findClone(projectPath) {
+    const base = store.getSettings().review.reposDir;
+    if (!base || !fs.existsSync(base)) return null;
+    const target = normalizeRepoUrl(projectPath);
+    const dirs = [];
+    const listDirs = (p) => { try { return fs.readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => path.join(p, d.name)); } catch { return []; } };
+    for (const d1 of listDirs(base)) {
+      if (fs.existsSync(path.join(d1, '.git'))) dirs.push(d1);
+      else for (const d2 of listDirs(d1)) if (fs.existsSync(path.join(d2, '.git'))) dirs.push(d2);
+    }
+    for (const d of dirs) {
+      const origin = normalizeRepoUrl(await git(d, ['remote', 'get-url', 'origin']).catch(() => ''));
+      if (origin === target) return d;
+    }
+    return null;
+  }
+
+  /** Репозиторий с командой /mr-review (её текст и контекст-файлы HQ берутся оттуда для чужих репозиториев). */
+  commandSource() {
+    const paths = store.getSettings().projects.flatMap((p) => p.repos.map((r) => r.path)).filter(Boolean);
+    return paths.find((p) => fs.existsSync(path.join(p, '.claude', 'commands', 'mr-review.md'))) || null;
+  }
+
+  /** Где и как ревьюить MR: { cwd, inline, how, cleanup? } */
+  async reviewTarget(r, mr) {
+    const root = await this.reviewRoot(mr);
+    if (root) return { cwd: root, inline: false, how: `клон проекта ${root}` };
+    const found = await this.findClone(mr.projectPath);
+    if (found) return { cwd: found, inline: !fs.existsSync(path.join(found, '.claude', 'commands', 'mr-review.md')), how: `найден клон ${found}` };
+
+    const { host } = store.getSettings().gitlab;
+    // своя папка на каждый MR: параллельные ревью двух MR одного репозитория не должны делить клон
+    const dir = path.join(store.getSettings().dev.worktreesDir, '_review-clones', `${mr.projectPath}__${mr.ref}`.replace(/[^\w.-]+/g, '_'));
+    rmForce(dir);
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    this.log(r, { kind: 'info', text: `${mr.ref}: клона ${mr.projectPath} нет — клонирую во временную папку` });
+    await run('git', ['clone', '--quiet', `https://${host}/${mr.projectPath}.git`, dir]);
+    return { cwd: dir, inline: true, how: `временный клон ${dir}`, cleanup: () => rmForce(dir) };
+  }
+
+  /**
+   * Файлы ревью из актуальных веток на сервере, а не из ветки, открытой в локальном клоне:
+   * команда /mr-review и контекст проектов — из основной ветки (origin/HEAD, у hq/hq это hq);
+   * правила ревью — из ветки, куда вливается MR (если ревью идёт в клоне репозитория MR), иначе из основной.
+   * Рабочая папка не меняется: только git fetch и git show.
+   */
+  /** Мои нерешённые треды в MR (свежие, прямо из GitLab) и стоит ли мой апрув. */
+  async myReviewState(mr) {
+    const me = (await gitlab.me()).username;
+    const base = `projects/${encodeURIComponent(mr.projectPath)}/merge_requests/${mr.iid}`;
+    const [disc, appr] = await Promise.all([gitlab.api(`${base}/discussions?per_page=100`), gitlab.api(`${base}/approvals`)]);
+    // раунд ревью = моя заметка «mr-review Summary»; после двух раундов новые замечания идут мне на решение
+    const rounds = (disc || []).flatMap((d) => d.notes || [])
+      .filter((n) => !n.system && n.author?.username === me && /^mr-review\s+summary/i.test(String(n.body || '').trim())).length;
+    return {
+      open: myOpenThreads(disc || [], me),
+      approvedByMe: (appr?.approved_by || []).some((a) => a.user?.username === me),
+      rounds,
+    };
+  }
+
+  /** Ответ на вопрос «ставить апрув?»: yes — POST approve в GitLab, только по кнопке пользователя. */
+  async answerApproval(id, ref, yes) {
+    const r = this.runs.get(id);
+    const ask = r?.approvalAsks?.find((a) => a.ref === ref);
+    if (!ask) throw new Error('Вопрос об апруве не найден');
+    if (yes) {
+      await gitlab.api(`projects/${encodeURIComponent(ask.projectPath)}/merge_requests/${ask.iid}/approve`, { method: 'POST' });
+      ask.state = 'approved';
+      this.log(r, { kind: 'user', text: `Апрув поставлен: ${ref}` });
+    } else {
+      ask.state = 'declined';
+      this.log(r, { kind: 'user', text: `Апрув не ставлю: ${ref}` });
+    }
+    this.touch(r);
+    return ask;
+  }
+
+  async reviewAssets(r, mr, target) {
+    const src = this.commandSource();
+    if (!src) throw new Error('Не найдена команда /mr-review: ни в одном репозитории из Настройки → Проекты нет .claude/commands/mr-review.md');
+    const defRef = (await git(src, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).catch(() => 'origin/hq')).trim();
+    const defBranch = defRef.replace(/^origin\//, '');
+    await git(src, ['fetch', '--quiet', 'origin', defBranch]);
+    const show = (cwd, ref, file) => git(cwd, ['show', `${ref}:${file}`]).catch(() => null);
+    const sha = (await git(src, ['rev-parse', '--short', defRef]).catch(() => '')).trim();
+
+    const cmd = await show(src, defRef, '.claude/commands/mr-review.md');
+    if (!cmd) throw new Error(`На ${defRef} нет .claude/commands/mr-review.md`);
+    const ctx = await show(src, defRef, '.claude/mr-review/projects-and-responsibilities.md');
+
+    const RULES = '.gitlab/duo/mr-review-instructions.yaml';
+    let rules = null;
+    let rulesFrom = '';
+    const cwdOrigin = normalizeRepoUrl(await git(target.cwd, ['remote', 'get-url', 'origin']).catch(() => ''));
+    if (cwdOrigin === normalizeRepoUrl(mr.projectPath)) {
+      await git(target.cwd, ['fetch', '--quiet', 'origin', mr.target_branch]).catch(() => {});
+      rules = await show(target.cwd, `origin/${mr.target_branch}`, RULES);
+      if (rules) rulesFrom = `${mr.projectPath} → origin/${mr.target_branch}`;
+    }
+    if (!rules) {
+      // сабмодуль или репозиторий без своих правил — правила основного проекта, как велит команда
+      rules = await show(src, defRef, RULES);
+      if (rules) rulesFrom = `hq/hq → ${defRef}`;
+    }
+
+    const dir = path.join(app.getPath('userData'), 'review-assets', `${r.id}__${mr.ref}`.replace(/[^\w.-]+/g, '_'));
+    rmForce(dir);
+    fs.mkdirSync(dir, { recursive: true });
+    const ctxPath = path.join(dir, 'projects-and-responsibilities.md');
+    const rulesPath = path.join(dir, 'mr-review-instructions.yaml');
+    if (ctx) fs.writeFileSync(ctxPath, ctx);
+    if (rules) fs.writeFileSync(rulesPath, rules);
+    const fwd = (p) => p.replace(/\\/g, '/');
+
+    const body = cmd.replace(/^---[\s\S]*?\n---\s*\n/, '').replace(/\$ARGUMENTS/g, mr.url);
+    // повторный раунд: мои прежние нерешённые замечания — проверить, резолвить или дописать
+    let recheck = '';
+    let recheckCount = 0;
+    let rounds = 0;
+    if (mr.iid) {
+      try {
+        const st = await this.myReviewState(mr);
+        recheckCount = st.open.length;
+        rounds = st.rounds;
+        recheck = prompts.recheckSection({ mr, threads: st.open, host: store.getSettings().gitlab.host });
+      } catch (e) { this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось загрузить прежние замечания: ${e.message}` }); }
+    }
+    // после двух моих раундов (у коллеги) новые замечания — мне на решение, а не сразу в GitLab
+    const askMode = !r.self && rounds >= 2;
+    const prompt = [
+      `Run the review procedure below. It is the /mr-review command taken from ${defRef}${sha ? ` (${sha})` : ''}, given inline so that it does not depend on the branch checked out in the local clone.`,
+      'Use these files instead of the local copies the procedure names — never read those from the local working tree:',
+      ctx ? `- step 4, project context: \`${fwd(ctxPath)}\`` : '- step 4: the project context file is not available — note that in the review and continue.',
+      rules ? `- step 5, custom review rules (from ${rulesFrom}): \`${fwd(rulesPath)}\`` : '- step 5: no custom review rules file exists — note that in the review and continue.',
+      '',
+      recheck,
+      body,
+    ].join('\n');
+    return {
+      prompt, dir, askMode, rounds,
+      info: `команда и контекст: ${defRef}${sha ? ` ${sha}` : ''}; правила: ${rulesFrom || 'нет'}${recheckCount ? `; перепроверка прежних замечаний: ${recheckCount}` : ''}`
+        + `${askMode ? `; раунд ${rounds + 1} — новые замечания пришлю на решение, без публикации` : ''}`,
+    };
+  }
+
+  /**
+   * Исправить замечания ревьюеров по всем MR задачи и ответить в тредах GitLab.
+   * Идёт в той же сессии Claude, что и разработка (рабочее место KEY@линия): по одной на каждую линию (hq/dev).
+   * items: [{ mr: { key, ref, iid, projectId, projectPath, source_branch, target_branch, url }, threads: [...] }]
+   */
+  fixReview(key, summary, items) {
+    const byLine = new Map();
+    const skipped = [];
+    for (const it of items) {
+      try {
+        const { repo } = this.repoForMr(it.mr);
+        const line = lineForTarget(repo, it.mr.target_branch);
+        if (!byLine.has(line)) byLine.set(line, []);
+        byLine.get(line).push({ ...it, repoName: repo.name });
+      } catch (e) { skipped.push(`${it.mr.ref}: ${e.message}`); }
+    }
+    if (!byLine.size) throw new Error(skipped.join('\n') || 'Нет замечаний для исправления');
+    return [...byLine.entries()].map(([line, list]) => {
+      const n = list.reduce((s, x) => s + x.threads.length, 0);
+      const r = this.ensureRun(key, line, summary);
+      const res = this.enqueue(r, { kind: 'reviewfix', items: list },
+        `Исправь замечания ревьюеров (${n}) в ${list.map((x) => x.mr.ref).join(', ')} и ответь в тредах GitLab`);
+      if (skipped.length) this.log(r, { kind: 'error', text: `Пропущено: ${skipped.join('; ')}` });
+      return res;
+    });
+  }
+
+  /**
+   * Моё решение по новым замечаниям раунда 3+: indices — какие публиковать (пусто — ни одного).
+   * Продолжает ту же сессию ревью этого MR: публикует выбранное, Summary и merge gate.
+   */
+  decideFindings(id, ref, indices) {
+    const r = this.runs.get(id);
+    const ask = r?.findingAsks?.find((a) => a.ref === ref && a.state === 'ask');
+    if (!ask) throw new Error('Вопрос по замечаниям не найден');
+    if (!ask.sessionId) throw new Error('Сессия ревью не сохранилась — запусти ревью этого MR заново');
+    const picked = (indices || []).filter((i) => ask.findings[i]);
+    return this.enqueue(r, { kind: 'publish', ref, indices: picked },
+      picked.length ? `Публикуем ${picked.length} из ${ask.findings.length} новых замечаний в ${ref}` : `Новые замечания в ${ref} не публикуем`);
+  }
+
+  /** Продолжить ту же сессию Claude с сообщением. */
+  continue(id, message) {
+    const r = this.runs.get(id);
+    if (!r) throw new Error('Запуск не найден');
+    if (!r.sessionId) throw new Error('Нет сессии для продолжения — запустите разработку заново');
+    return this.enqueue(r, { kind: 'message', message }, message);
+  }
+
+  repoForMr(mr) {
+    const project = projectForIssue(store.getSettings().projects, mr.key);
+    const repo = project?.repos.find((x) => x.gitlab === mr.projectPath);
+    if (!repo) throw new Error(`Репозиторий ${mr.projectPath} не описан в Настройки → Проекты (${mr.key.split('-')[0]})`);
+    return { project, repo };
+  }
+
+  pump() {
+    // без лимита: все поставленные запуски стартуют сразу, параллельно
+    const queued = [...this.runs.values()].filter((r) => r.status === 'queued').sort((a, b) => a.updatedAt - b.updatedAt);
+    for (const r of queued) {
+      this.execute(r).catch((e) => {
+        r.status = 'failed';
+        r.error = e.message;
+        r.finishedAt = Date.now();
+        this.log(r, { kind: 'error', text: e.message });
+        this.emit('finished', this.summary(r));
+        this.pump();
+      });
+    }
+  }
+
+  async execute(r) {
+    const settings = store.getSettings();
+    const job = r.pending;
+    r.pending = null;
+    r.status = 'preparing';
+    r.startedAt = Date.now();
+    this.touch(r);
+    const project = projectForIssue(settings.projects, r.key);
+    if (!project) throw new Error(`Проект ${r.key.split('-')[0]} не описан в Настройки → Проекты`);
+
+    let prompt;
+    let resume = !!r.sessionId;
+    if (job.kind === 'task') {
+      this.log(r, { kind: 'info', text: 'Загружаю задачу из Jira…' });
+      const issue = await jira.getIssue(r.key);
+      r.summary = issue.fields.summary;
+      // старт разработки = задача «В работе» в Jira (из «Открыть» / «К выполнению»); ошибка не мешает разработке
+      if (issue.fields.status?.statusCategory?.key === 'new' && !/review|merge|testing/i.test(issue.fields.status?.name || '')) {
+        try {
+          const t = await jira.moveToInProgress(r.key);
+          this.log(r, { kind: 'info', text: t.moved ? `Jira: ${r.key} → «${t.to}»` : `Jira: перехода в «В работе» для ${r.key} нет — статус не менялся` });
+        } catch (e) { this.log(r, { kind: 'error', text: `Jira: не удалось перевести в «В работе» — ${e.message}` }); }
+      }
+      const branch = branchName(project.branchTemplate, r.key, r.line);
+      for (const name of job.repoNames) {
+        const repo = project.repos.find((x) => x.name === name);
+        if (repo) await this.ensureRepo(r, repo, { branch, base: repo.bases?.[r.line] || r.line, mode: 'task' });
+      }
+      const skill = loadSkill();
+      if (!skill) this.log(r, { kind: 'error', text: 'Skill threadwork-develop не найден — работаю по краткой инструкции' });
+      prompt = prompts.taskPrompt({
+        issue, line: r.line, repos: r.repos.filter((x) => job.repoNames.includes(x.name)), dev: settings.dev,
+        skill, answers: job.answers, model: job.model,
+      });
+      resume = false; // новая разработка — новая сессия
+    } else if (job.kind === 'conflict' || job.kind === 'threads') {
+      const repo = project.repos.find((x) => x.name === job.repoName);
+      const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr' });
+      prompt = job.kind === 'conflict'
+        ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws })
+        : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads });
+    } else if (job.kind === 'review') {
+      await this.executeReview(r, job, settings.dev);
+      return;
+    } else if (job.kind === 'publish') {
+      await this.executePublish(r, job, settings.dev);
+      return;
+    } else if (job.kind === 'reviewfix') {
+      const ws = [];
+      for (const it of job.items) {
+        const repo = project.repos.find((x) => x.name === it.repoName);
+        const entry = await this.ensureRepo(r, repo, { branch: it.mr.source_branch, base: it.mr.target_branch, mode: 'mr' });
+        ws.push({ ...it, repo: entry });
+      }
+      prompt = prompts.reviewFixPrompt({ key: r.key, items: ws, host: settings.gitlab.host });
+      // resume остаётся: та же сессия, что и разработка, если она была
+    } else {
+      prompt = job.message;
+    }
+    const out = await this.spawnClaude(r, prompt, settings.dev, resume);
+    await this.finish(r, statusOf(out), out.errBuf);
+  }
+
+  async executeReview(r, job, dev) {
+    let failed = 0;
+    let stopped = false;
+    let lastErr = '';
+    r.reviewResults = [];
+    r.approvalAsks = [];
+    r.findingAsks = [];
+    const done = (mr, status, text) => {
+      const item = { ref: mr.ref, url: mr.url, status, text: String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
+      r.reviewResults.push(item);
+      this.emit('reviewDone', { run: this.summary(r), ...item, total: job.mrs.length, index: r.reviewResults.length });
+    };
+    // 1) Подготовка по очереди: fetch, клоны и файлы ревью — одновременные git fetch в одном клоне упираются в .lock
+    const prepared = [];
+    for (const mr of job.mrs) {
+      if (r.stopRequested) break;
+      try {
+        const target = await this.reviewTarget(r, mr);
+        this.log(r, { kind: 'info', text: `[${mr.ref}] ${target.how}` });
+        try {
+          const assets = await this.reviewAssets(r, mr, target);
+          this.log(r, { kind: 'info', text: `[${mr.ref}] ${assets.info}` });
+          prepared.push({ mr, target, assets });
+        } catch (e) {
+          if (target.cleanup) { try { target.cleanup(); } catch { /* ignore */ } }
+          throw e;
+        }
+      } catch (e) {
+        this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось подготовить ревью — ${e.message}` });
+        failed++;
+        lastErr = e.message;
+        done(mr, 'failed', `не удалось подготовить ревью: ${e.message}`);
+      }
+    }
+
+    // 2) Все агенты разом, у каждого свой worktree mr-review-<iid>; уборка — по завершении каждого
+    if (!r.stopRequested && prepared.length) {
+      this.log(r, { kind: 'info', text: `Запускаю ${prepared.length} ревью параллельно` });
+      const outs = await Promise.all(prepared.map(async ({ mr, target, assets }) => {
+        let out;
+        const track = {}; // id сессии этого MR — чтобы продолжить её после моего решения по замечаниям
+        let pending = null;
+        try {
+          out = await this.spawnClaude(r, assets.prompt, dev, false, {
+            // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
+            cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
+            allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '',
+            addDirs: [assets.dir], tag: mr.ref, track,
+          });
+          // раунд 3+: агент вернул новые замечания, не публикуя их → мне на решение
+          if (assets.askMode && statusOf(out) === 'done') {
+            const findings = parseFindings(out.result?.text);
+            if (findings?.length) {
+              pending = {
+                ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, round: assets.rounds + 1,
+                findings, sessionId: track.sessionId, cwd: target.cwd, model: job.model || '', state: 'ask',
+                cleanupDir: target.cleanup ? target.cwd : null,
+              };
+              r.findingAsks.push(pending);
+              this.log(r, { kind: 'info', text: `[${mr.ref}] новых замечаний: ${findings.length} — жду твоего решения, в GitLab ничего не публиковала` });
+            }
+          }
+        } catch (e) {
+          out = { code: 1, errBuf: e.message };
+          this.log(r, { kind: 'error', text: `[${mr.ref}] ${e.message}` });
+        } finally {
+          try { rmForce(assets.dir); } catch { /* не критично */ }
+          // временный клон оставляем, пока ждём решения по замечаниям — сессия живёт в нём
+          if (target.cleanup && !pending) {
+            try { target.cleanup(); this.log(r, { kind: 'info', text: `[${mr.ref}] временный клон удалён` }); }
+            catch (e) { this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось удалить временный клон — ${e.message}` }); }
+          }
+        }
+        const st = statusOf(out);
+        // ревью коллеги прошло, моих открытых замечаний не осталось, апрува нет → спросить, ставить ли апрув
+        // (если новые замечания ждут моего решения — про апрув пока не спрашиваем)
+        if (st === 'done' && !r.self && mr.iid && !pending) {
+          try {
+            const s = await this.myReviewState(mr);
+            if (!s.open.length && !s.approvedByMe) {
+              r.approvalAsks.push({ ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, state: 'ask' });
+              this.log(r, { kind: 'info', text: `[${mr.ref}] моих открытых замечаний нет — спрашиваю про апрув` });
+            } else if (s.open.length) {
+              this.log(r, { kind: 'info', text: `[${mr.ref}] моих открытых замечаний: ${s.open.length} — апрув не предлагаю` });
+            }
+          } catch (e) { this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось проверить замечания после ревью: ${e.message}` }); }
+        }
+        if (st !== 'stopped') done(mr, st, out.result?.text || out.errBuf);
+        return { st, out };
+      }));
+      for (const { st, out } of outs) {
+        if (st === 'stopped') stopped = true;
+        else if (st === 'failed') { failed++; lastErr = out.errBuf; }
+      }
+    } else for (const { target, assets } of prepared) {
+      try { rmForce(assets.dir); } catch { /* ignore */ }
+      if (target.cleanup) { try { target.cleanup(); } catch { /* ignore */ } }
+    }
+    if (r.stopRequested) stopped = true;
+    // у параллельных ревью сессий несколько — продолжать «ту же сессию» нельзя
+    if (prepared.length > 1 || prepared.some((p) => p.target.cleanup)) { r.sessionId = null; r.cwd = null; }
+    await this.finish(r, stopped ? 'stopped' : failed ? 'failed' : 'done', lastErr);
+  }
+
+  /** Продолжить сессию ревью MR с моим решением по новым замечаниям, затем предложить апрув, если открытых не осталось. */
+  async executePublish(r, job, dev) {
+    const ask = r.findingAsks.find((a) => a.ref === job.ref);
+    const list = job.indices.map((i) => `#${i + 1} [${ask.findings[i].severity}] ${ask.findings[i].title}`).join('; ');
+    const message = job.indices.length
+      ? `Решение человека по новым замечаниям: опубликуй ТОЛЬКО эти — ${list} — ровно с теми текстами и привязкой к строкам, что ты подготовил(а) (шаги 10–11). Остальные новые замечания не публикуй. Затем шаг 12: Summary с учётом опубликованного, перезапуск merge gate, удали worktree ревью. Коротко отчитайся по-русски.`
+      : 'Решение человека: новые замечания НЕ публикуй ни одного. Выполни шаг 12: Summary (новых замечаний к публикации нет), перезапуск merge gate, удали worktree ревью. Коротко отчитайся по-русски.';
+    r.sessionId = ask.sessionId;
+    const out = await this.spawnClaude(r, message, dev, true, {
+      cwd: ask.cwd, allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: ask.model || '', tag: ask.ref,
+      appendSystemPrompt: 'This is a non-interactive run started from the ThreadWork desktop app; nobody will answer questions. Follow the human decision in the message exactly. Never switch the branch of the main working tree.',
+    });
+    const st = statusOf(out);
+    if (st === 'done') {
+      ask.state = job.indices.length ? 'published' : 'skipped';
+      if (ask.cleanupDir) { try { rmForce(ask.cleanupDir); this.log(r, { kind: 'info', text: `[${ask.ref}] временный клон удалён` }); } catch { /* не критично */ } }
+      // открытых моих замечаний не осталось и апрува нет → спросить про апрув
+      try {
+        const s = await this.myReviewState(ask);
+        if (!s.open.length && !s.approvedByMe && !r.approvalAsks.some((a) => a.ref === ask.ref)) {
+          r.approvalAsks.push({ ref: ask.ref, url: ask.url, projectPath: ask.projectPath, iid: ask.iid, state: 'ask' });
+        }
+      } catch { /* не критично */ }
+    }
+    await this.finish(r, st, out.errBuf);
+  }
+
+  async finish(r, status, errBuf) {
+    r.finishedAt = Date.now();
+    r.status = status;
+    r.stopRequested = false;
+    // вопросы агента к человеку («QUESTION: …» в итоговом отчёте) → ждём ответа, уведомление и значок
+    r.questions = status === 'done' && r.line !== 'review' ? parseQuestions(r.report) : [];
+    r.needsAnswer = r.questions.length > 0;
+    if (status === 'failed' && errBuf?.trim()) {
+      r.error = errBuf.trim().slice(-800);
+      this.log(r, { kind: 'error', text: r.error });
+    }
+    await this.collectGitInfo(r).catch(() => {});
+    this.log(r, { kind: 'info', text: `Завершено: ${r.status}` });
+    this.emit('finished', this.summary(r));
+    this.pump();
+  }
+
+  /** Создать (или переиспользовать) worktree репозитория внутри папки задачи. */
+  /**
+   * Локальный git-клон репозитория из настроек. Если по пути лежит другой репозиторий (например, у hq.tests
+   * указан весь SalesCentral), ищем нужный среди его сабмодулей по .gitmodules (master/hq.tests).
+   */
+  async resolveRepoPath(repo) {
+    if (!repo.path || !fs.existsSync(repo.path)) throw new Error(`Не найден локальный клон ${repo.gitlab}: укажите путь в Настройки → Проекты`);
+    const target = normalizeRepoUrl(repo.gitlab);
+    const origin = normalizeRepoUrl(await git(repo.path, ['remote', 'get-url', 'origin']).catch(() => ''));
+    if (!target || origin === target) return repo.path;
+    let gm = '';
+    try { gm = fs.readFileSync(path.join(repo.path, '.gitmodules'), 'utf8'); } catch { /* нет сабмодулей */ }
+    for (const block of gm.split(/\n(?=\[submodule)/)) {
+      const p = (block.match(/^\s*path\s*=\s*(.+)$/m) || [])[1];
+      const u = (block.match(/^\s*url\s*=\s*(.+)$/m) || [])[1];
+      if (!p || !u || submoduleProjects(`url = ${u}`, origin)[0] !== target) continue;
+      const sub = path.join(repo.path, p.trim());
+      if (fs.existsSync(path.join(sub, '.git'))) return sub;
+      throw new Error(`${repo.gitlab} — сабмодуль ${p.trim()} в ${repo.path}, но он не инициализирован (git submodule update --init ${p.trim()})`);
+    }
+    throw new Error(`По пути ${repo.path} лежит ${origin || 'не git-репозиторий'}, а не ${repo.gitlab}: поправьте путь в Настройки → Проекты`);
+  }
+
+  async ensureRepo(r, repo, { branch, base, mode }) {
+    const wt = path.join(r.dir, repo.name);
+    const known = r.repos.find((x) => x.name === repo.name);
+    if (known && fs.existsSync(path.join(wt, '.git'))) {
+      known.base = base || known.base;
+      return known;
+    }
+    const repoPath = await this.resolveRepoPath(repo);
+    fs.mkdirSync(r.dir, { recursive: true });
+    this.log(r, { kind: 'info', text: `${repo.name}: git fetch${repoPath !== repo.path ? ` (${repoPath})` : ''}` });
+    await git(repoPath, ['fetch', 'origin', base]);
+
+    const hasLocal = await gitOk(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+    const hasRemote = hasLocal ? false : await gitOk(repoPath, ['ls-remote', '--exit-code', '--heads', 'origin', branch]);
+    try {
+      if (fs.existsSync(path.join(wt, '.git'))) {
+        // папка осталась от прошлого запуска
+      } else if (hasLocal) {
+        await git(repoPath, ['worktree', 'add', wt, branch]);
+      } else if (hasRemote) {
+        await git(repoPath, ['fetch', 'origin', branch]);
+        await git(repoPath, ['worktree', 'add', '-b', branch, wt, `origin/${branch}`]);
+      } else if (mode === 'mr') {
+        throw new Error(`Ветка ${branch} не найдена ни локально, ни на origin`);
+      } else {
+        await git(repoPath, ['worktree', 'add', '-b', branch, wt, `origin/${base}`]);
+      }
+    } catch (e) {
+      if (/already checked out|is already used by worktree/.test(e.message)) {
+        throw new Error(`Ветка ${branch} уже открыта в другом месте (${repoPath}?). Переключите там ветку или удалите старый worktree. ${e.message}`);
+      }
+      throw e;
+    }
+    const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: wt, branch, base, testCommand: repo.testCommand };
+    r.repos = r.repos.filter((x) => x.name !== repo.name).concat(entry);
+    this.log(r, { kind: 'info', text: `${repo.name}: worktree на ветке ${branch} (база origin/${base})` });
+    return entry;
+  }
+
+  /** Один процесс Claude. Возвращает { result, code, errBuf, stopped }; статус запуска выставляет вызывающий. */
+  spawnClaude(r, prompt, dev, resume, opts = {}) {
+    const mode = opts.permissionMode || dev.permissionMode || 'acceptEdits';
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mode];
+    // разработке (не ревью) добавляем сборку и тесты .NET из skill — даже если в настройках сохранён старый список
+    const tools = [...new Set(String(opts.allowedTools ?? `${dev.allowedTools || ''} ${DEV_EXTRA_TOOLS}`).split(/[\s,]+/).filter(Boolean))];
+    if (tools.length) args.push('--allowedTools', tools.join(','));
+    // модель: явная (ревью) → выбранная анализом для этой задачи (и все продолжения её сессии) → общая из настроек
+    const model = opts.model ?? (r.model || dev.model);
+    if (model) args.push('--model', model);
+    // как агенту обращаться к разработчику (род из Настройки → Оформление)
+    const sys = [opts.appendSystemPrompt, genderNote(store.getSettings().ui?.gender)].filter(Boolean).join(' ');
+    if (sys) args.push('--append-system-prompt', sys);
+    for (const d of opts.addDirs || []) args.push('--add-dir', d);
+    if (resume && r.sessionId) args.push('--resume', r.sessionId);
+    const cwd = opts.cwd || r.cwd || r.dir;
+    r.cwd = cwd; // для продолжения сессии и терминала: сессии Claude привязаны к папке
+    this.log(r, { kind: 'info', text: `Claude Code ${resume ? 'продолжает сессию' : 'стартует'} (${mode})` });
+
+    return new Promise((resolve) => {
+      const child = isWin
+        ? spawn([quoteCmdArg(dev.claudePath || 'claude'), ...args.map(quoteCmdArg)].join(' '), { cwd, shell: true, windowsHide: true })
+        : spawn(dev.claudePath || 'claude', args, { cwd });
+      // у одного запуска может быть несколько процессов (параллельное ревью)
+      if (!this.procs.has(r.id)) this.procs.set(r.id, new Set());
+      this.procs.get(r.id).add(child);
+      const tag = opts.tag ? `[${opts.tag}] ` : '';
+      r.status = 'running';
+      const started = Date.now();
+      this.touch(r);
+
+      let buf = '';
+      let result = null;
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        buf += chunk;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 1);
+          for (const e of parseStreamLine(line)) {
+            if (e.kind === 'init') { r.sessionId = e.sessionId; if (opts.track) opts.track.sessionId = e.sessionId; }
+            if (e.kind === 'result' && e.sessionId && opts.track) opts.track.sessionId = e.sessionId;
+            if (e.kind === 'result') {
+              result = e;
+              r.costUsd = (r.costUsd || 0) + (e.costUsd || 0);
+              if (e.sessionId) r.sessionId = e.sessionId;
+              r.report = e.text;
+            }
+            this.log(r, tag ? { ...e, text: tag + e.text } : e);
+          }
+        }
+      });
+      let errBuf = '';
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (d) => { errBuf = (errBuf + d).slice(-4000); });
+      child.stdin.on('error', () => {});
+      child.stdin.end(prompt);
+
+      child.on('close', (code) => {
+        const set = this.procs.get(r.id);
+        if (set) { set.delete(child); if (!set.size) this.procs.delete(r.id); }
+        r.agentMs = (r.agentMs || 0) + (Date.now() - started);
+        resolve({ result, code, errBuf, stopped: !!r.stopRequested });
+      });
+    });
+  }
+
+  async collectGitInfo(r) {
+    for (const repo of r.repos) {
+      if (!fs.existsSync(repo.worktree)) continue;
+      const base = `origin/${repo.base}`;
+      const [ahead, stat, dirty] = await Promise.all([
+        git(repo.worktree, ['rev-list', '--count', `${base}..HEAD`]).catch(() => '0'),
+        git(repo.worktree, ['diff', '--shortstat', `${base}...HEAD`]).catch(() => ''),
+        git(repo.worktree, ['status', '--porcelain']).catch(() => ''),
+      ]);
+      const unpushed = await git(repo.worktree, ['rev-list', '--count', '@{u}..HEAD']).catch(() => ahead);
+      const lines = dirty.split('\n').filter(Boolean);
+      // Неотслеживаемые файлы (??) — сборочные хвосты агента, push они не мешают
+      repo.git = {
+        commits: Number(ahead) || 0, unpushed: Number(unpushed) || 0, stat,
+        uncommitted: lines.filter((l) => !l.startsWith('??')).length,
+        untracked: lines.filter((l) => l.startsWith('??')).length,
+      };
+    }
+    this.touch(r);
+  }
+
+  /** Push веток с новыми коммитами и draft MR там, где его ещё нет. Только по кнопке пользователя. */
+  async pushAndMr(id) {
+    const r = this.runs.get(id);
+    if (!r) throw new Error('Запуск не найден');
+    if (ACTIVE.includes(r.status)) throw new Error('Агент ещё работает');
+    await this.collectGitInfo(r);
+    const results = [];
+    for (const repo of r.repos) {
+      if (!repo.git?.commits && !repo.git?.unpushed) { results.push(`${repo.name}: нет коммитов — пропущен`); continue; }
+      if (repo.git.uncommitted) { results.push(`${repo.name}: есть незакоммиченные изменения — пропущен`); continue; }
+      await git(repo.worktree, ['push', '-u', 'origin', repo.branch]);
+      const existing = await gitlab.api(`projects/${encodeURIComponent(repo.gitlab)}/merge_requests?state=opened&source_branch=${encodeURIComponent(repo.branch)}`);
+      if (existing.length) {
+        results.push(`${repo.name}: запушено, MR уже есть — ${existing[0].web_url}`);
+        continue;
+      }
+      const title = `${r.key} ${r.summary || ''}`.trim();
+      const description = `${r.report || ''}\n\n_Подготовлено с помощью Claude Code через ThreadWork._`.trim();
+      const out = await run('glab', ['mr', 'create', '--draft', '--source-branch', repo.branch, '--target-branch', repo.base,
+        '--title', title, '--description', description, '--yes'], repo.worktree);
+      const url = (out.match(/https?:\/\/\S+/) || [out])[0];
+      results.push(`${repo.name}: запушено, создан draft MR ${url}`);
+    }
+    for (const t of results) this.log(r, { kind: 'info', text: t });
+    await this.collectGitInfo(r);
+    return results;
+  }
+
+  stop(id) {
+    const r = this.runs.get(id);
+    if (!r) return;
+    if (r.status === 'queued') {
+      r.status = 'stopped';
+      r.pending = null;
+      this.touch(r);
+      return;
+    }
+    if (!ACTIVE.includes(r.status)) return;
+    r.stopRequested = true; // и для подготовки ревью, если процессы ещё не запущены
+    for (const child of this.procs.get(id) || []) {
+      if (isWin) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+      else child.kill('SIGTERM');
+    }
+  }
+
+  /** Интерактивная сессия Claude в терминале в папке задачи. */
+  openTerminal(id) {
+    const r = this.runs.get(id);
+    const dir = r?.cwd || r?.dir;
+    if (!dir || !fs.existsSync(dir)) throw new Error('Нет рабочей папки');
+    const claude = store.getSettings().dev.claudePath || 'claude';
+    const resume = r.sessionId ? ` --resume ${r.sessionId}` : '';
+    if (isWin) spawn(`start "${r.id}" /D "${dir}" cmd /k ${quoteCmdArg(claude)}${resume}`, { shell: true, detached: true }).unref();
+    else spawn('x-terminal-emulator', ['-e', `${claude}${resume}`], { cwd: dir, detached: true }).unref();
+  }
+
+  openEditor(id) {
+    const r = this.runs.get(id);
+    const dir = r?.dir || r?.cwd;
+    if (!dir || !fs.existsSync(dir)) throw new Error('Нет рабочей папки');
+    spawn(`code ${quoteCmdArg(dir)}`, { shell: true, detached: true, windowsHide: true }).unref();
+  }
+
+  async diff(id) {
+    const r = this.runs.get(id);
+    if (!r) return '';
+    const parts = [];
+    for (const repo of r.repos) {
+      if (!fs.existsSync(repo.worktree)) continue;
+      const d = await git(repo.worktree, ['diff', `origin/${repo.base}...HEAD`]).catch((e) => e.message);
+      const wip = await git(repo.worktree, ['diff', 'HEAD']).catch(() => '');
+      parts.push(`### ${repo.name} (${repo.branch} ← origin/${repo.base})\n${d || '(нет изменений)'}${wip ? `\n\n### ${repo.name}: незакоммиченное\n${wip}` : ''}`);
+    }
+    return parts.join('\n\n');
+  }
+
+  fullLog(id) { return this.runs.get(id)?.log || []; }
+
+  /** Удалить worktree (ветки остаются) и запись о запуске. */
+  async remove(id) {
+    const r = this.runs.get(id);
+    if (!r) return;
+    if (ACTIVE.includes(r.status)) throw new Error('Сначала остановите агента');
+    for (const repo of r.repos) {
+      if (fs.existsSync(repo.worktree)) await git(repo.repoPath, ['worktree', 'remove', '--force', repo.worktree]).catch(() => {});
+    }
+    // Пустую папку задачи убираем только внутри папки worktree (у ревью r.dir нет — там корень клона)
+    const root = path.resolve(store.getSettings().dev.worktreesDir);
+    if (r.dir && path.resolve(r.dir).startsWith(root + path.sep)) {
+      try { fs.rmdirSync(r.dir); } catch { /* в папке остались файлы — не трогаем */ }
+    }
+    this.runs.delete(id);
+    store.setState('runs', this.list());
+    this.emit('removed', id);
+  }
+}
+
+module.exports = { DevRunner };

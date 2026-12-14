@@ -1,0 +1,564 @@
+// Чистая логика без Electron и сети — покрыта тестами в test/logic.test.cjs.
+// Правила статусов ревью совпадают со skill'ом code-review-board.
+
+const KEY_RE = /\b([A-Z][A-Z0-9_]+-\d+)(?!\d)/g;
+
+/** Все ключи Jira в строках (заголовок MR, ветка). Ветки бывают в нижнем регистре. */
+function extractKeys(...texts) {
+  const keys = new Set();
+  for (const t of texts) {
+    if (!t) continue;
+    for (const m of String(t).toUpperCase().matchAll(KEY_RE)) keys.add(m[1]);
+  }
+  return [...keys];
+}
+
+/** key -> [mr] по заголовку и ветке MR. */
+function mapMrsToIssues(mrs) {
+  const map = {};
+  for (const mr of mrs || []) {
+    for (const key of extractKeys(mr.title, mr.source_branch)) {
+      map[key] ||= [];
+      if (!map[key].some((x) => x.id === mr.id)) map[key].push(mr);
+    }
+  }
+  return map;
+}
+
+/** hq/hq!955 -> hq!955 ; hq/clients/encytropci.client!3 -> encytropci.client!3 */
+function shortRef(mr) {
+  const full = mr.references?.full || `${mr.project_id}!${mr.iid}`;
+  const [proj, iid] = full.split('!');
+  return `${proj.split('/').pop()}!${iid}`;
+}
+function projectPath(mr) {
+  return (mr.references?.full || '').split('!')[0];
+}
+
+/**
+ * Время GitLab → ISO в UTC. Коммиты приходят с поясом автора («13:42+04:00»), заметки и апрувы — в UTC («09:54Z»);
+ * строками их сравнивать нельзя.
+ */
+const utc = (s) => {
+  if (!s) return s || '';
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? String(s) : new Date(t).toISOString();
+};
+
+const isSummaryNote = (body) => /^mr-review\s*(\[summary\]|summary)/i.test(String(body || '').trim());
+/** Замечание команды /mr-review: «mr-review [major] …» */
+const isMrReviewFinding = (body) => /^mr-review\s*\[(critical|major|minor|trivial)\]/i.test(String(body || '').trim());
+const findingSeverity = (body) => (String(body || '').trim().match(/^mr-review\s*\[(\w+)\]/i) || [])[1]?.toLowerCase() || '';
+const userNotes = (d) => (d.notes || []).filter((n) => !n.system);
+
+/**
+ * Замечания к МОЕМУ MR (я автор).
+ * todo — нерешённые треды людей, где последнее слово не моё (надо ответить или исправить);
+ * waiting — нерешённые, где я ответила последней; general — общие заметки людей без моего ответа;
+ * botOpen — открытые треды ботов (Duo).
+ */
+function authorThreads({ discussions, approvedBy = [], lastCommitAt, me, bots = [] }) {
+  const human = [];
+  const general = [];
+  const botOpen = [];
+  const selfFindings = []; // нерешённые замечания саморевью (/mr-review от моего имени), на которые ещё нет ответа
+  const selfAnswered = []; // на них уже ответили (последнее слово моё), но тред не решён
+  const summaries = []; // «mr-review Summary» от ревьюера-человека: ревью было, даже если замечаний нет
+  for (const d of discussions || []) {
+    const n = userNotes(d);
+    if (!n.length) continue;
+    const f = n[0];
+    const l = n[n.length - 1];
+    const who = f.author?.username;
+    if (who === me) {
+      // мои ответы и заметки — не замечания; но «mr-review [severity]» от моего имени — это находки саморевью.
+      // Замечание и ответ на него пишутся от одного имени, поэтому «отвечено» = в треде есть ответ и последнее слово моё.
+      if (isMrReviewFinding(f.body) && f.resolvable && !f.resolved) {
+        const t = { ...threadInfo(d, f, l), severity: findingSeverity(f.body) };
+        if (n.length > 1 && l.author?.username === me) selfAnswered.push(t);
+        else selfFindings.push(t);
+      }
+      continue;
+    }
+    if (bots.includes(who)) {
+      if (f.resolvable && !f.resolved && l.author?.username !== me) botOpen.push(threadInfo(d, f, l));
+      continue;
+    }
+    if (isSummaryNote(f.body)) {
+      summaries.push({ authorName: f.author?.name, at: utc(f.created_at) });
+    } else if (f.resolvable) {
+      human.push({ ...threadInfo(d, f, l), resolved: !!f.resolved, myReply: l.author?.username === me, at: utc(f.created_at), severity: findingSeverity(f.body) });
+    } else {
+      const answered = (discussions || []).some((d2) => userNotes(d2).some((x) => x.author?.username === me && utc(x.created_at) > utc(f.created_at)));
+      if (!answered) general.push(threadInfo(d, f, l));
+    }
+  }
+  const open = human.filter((h) => !h.resolved);
+  const todo = open.filter((h) => !h.myReply);
+  const waiting = open.filter((h) => h.myReply);
+  const reviewers = [...new Set([...human, ...summaries].map((h) => h.authorName))];
+  const lastReviewerNote = [...human, ...summaries].reduce((m, h) => (h.at > m ? h.at : m), '');
+  const approved = approvedBy.filter((u) => u !== me);
+
+  let state;
+  if (todo.length || general.length) state = 'todo';
+  else if (waiting.length) state = 'waiting';
+  else if (human.length && approved.length) state = 'approved';
+  else if (human.length) state = 'resolved';
+  else if (approved.length) state = 'approved';
+  else if (summaries.length) state = 'clean'; // ревьюер прогнал /mr-review, замечаний нет, апрува пока нет
+  else state = 'not_reviewed';
+
+  return {
+    state, reviewers, approvedBy: approved, summaries,
+    total: human.length, todo, waiting, general, botOpen, selfFindings, selfAnswered,
+    commitAfterLastNote: human.length && lastCommitAt ? utc(lastCommitAt) > lastReviewerNote : null,
+  };
+}
+
+/**
+ * Моё ревью на чужом MR.
+ * states (по приоритету действия): not_reviewed, author_replied, new_commits, resolved_not_approved, waiting_author, approved
+ */
+function myReview({ discussions, approvals = [], lastCommitAt, me }) {
+  const mine = [];
+  let myGeneral = 0;
+  let myLast = '';
+  for (const d of discussions || []) {
+    const n = userNotes(d);
+    if (!n.length) continue;
+    for (const x of n) if (x.author?.username === me && utc(x.created_at) > myLast) myLast = utc(x.created_at);
+    const f = n[0];
+    const l = n[n.length - 1];
+    if (f.author?.username !== me) continue;
+    if (f.resolvable) mine.push({ ...threadInfo(d, f, l), resolved: !!f.resolved, authorReplied: l.author?.username !== me });
+    else myGeneral++;
+  }
+  const appr = approvals.find((a) => a.username === me);
+  if (appr?.approvedAt && utc(appr.approvedAt) > myLast) myLast = utc(appr.approvedAt);
+  const open = mine.filter((t) => !t.resolved);
+  const replied = open.filter((t) => t.authorReplied);
+  const waiting = open.filter((t) => !t.authorReplied);
+  const reviewed = !!appr || mine.length > 0 || myGeneral > 0;
+  const newCommits = reviewed && lastCommitAt ? utc(lastCommitAt) > myLast : false;
+
+  const states = [];
+  if (!reviewed) states.push('not_reviewed');
+  if (replied.length) states.push('author_replied');
+  if (newCommits) states.push('new_commits');
+  if (reviewed && !appr && !open.length && !newCommits) states.push('resolved_not_approved');
+  if (waiting.length && !replied.length && !newCommits) states.push('waiting_author');
+  if (appr && !open.length && !newCommits) states.push('approved');
+  if (!states.length) states.push('waiting_author');
+
+  return {
+    state: states[0], states, approved: !!appr, myLast, replied, waiting,
+    needsAction: ['not_reviewed', 'author_replied', 'new_commits', 'resolved_not_approved'].includes(states[0]),
+  };
+}
+
+function threadInfo(d, f, l) {
+  const pos = f.position || {};
+  return {
+    id: d.id,
+    authorName: f.author?.name,
+    authorUsername: f.author?.username,
+    body: String(f.body || '').slice(0, 2000),
+    lastBody: l && l !== f ? String(l.body || '').slice(0, 600) : '',
+    lastAuthorName: l?.author?.name,
+    file: pos.new_path || pos.old_path || '',
+    line: pos.new_line || pos.old_line || null,
+    createdAt: f.created_at,
+  };
+}
+
+/**
+ * Есть ли /mr-review на текущей ревизии MR: заметка «mr-review Summary» (от любого автора) новее последнего коммита.
+ * То же условие проверяет merge-gate job mr-review-complete.
+ */
+function mrReviewStatus(discussions, lastCommitAt) {
+  let last = '';
+  for (const d of discussions || []) {
+    for (const n of d.notes || []) {
+      if (!n.system && /^mr-review\s+summary/i.test(String(n.body || '').trim()) && utc(n.created_at) > last) last = utc(n.created_at);
+    }
+  }
+  return { lastSummaryAt: last || null, current: !!last && (!lastCommitAt || last > utc(lastCommitAt)) };
+}
+
+/** Что мешает мержу. Пустой массив — блокеров нет. */
+function mergeBlockers(mr) {
+  const out = [];
+  const s = mr.detailed_merge_status;
+  if (mr.has_conflicts || s === 'conflict') out.push({ code: 'conflict', text: `конфликт с ${mr.target_branch}` });
+  else if (s === 'need_rebase') out.push({ code: 'need_rebase', text: `нужен rebase на ${mr.target_branch}` });
+  if (mr.draft || s === 'draft_status') out.push({ code: 'draft', text: 'Draft' });
+  if (s === 'requested_changes') out.push({ code: 'requested_changes', text: 'запрошены изменения' });
+  if (s === 'blocked_status') out.push({ code: 'blocked', text: 'заблокирован другим MR' });
+  if (mr.head_pipeline?.status === 'failed') out.push({ code: 'pipeline', text: 'пайплайн упал' });
+  return out;
+}
+
+/** Уровень ревью по статусу задачи: 1, 2 или null. */
+function reviewLevel(statusName) {
+  const s = String(statusName || '').toLowerCase();
+  if (/(code review|pending review) level 1/.test(s)) return 1;
+  if (/(code review|pending review) level 2/.test(s)) return 2;
+  return null;
+}
+
+/**
+ * Подсказки о расхождении статуса в Jira и состояния MR.
+ * issue: { status, statusCategory, assignedToMe }, mrs: [{ state, author, draft, blockers, approvedOk }]
+ */
+function statusHints({ status, statusCategory, assignedToMe }, mrs, me) {
+  const hints = [];
+  const open = mrs.filter((m) => m.state === 'opened');
+  const mineOpen = open.filter((m) => m.authorUsername === me && !m.draft);
+  const s = String(status || '').toLowerCase();
+  const level = reviewLevel(status);
+  const readyToMerge = /ready to merge/.test(s);
+
+  if (assignedToMe && !level && !readyToMerge && statusCategory !== 'done' && !/testing|released|готово|закрыто/.test(s) && mineOpen.length) {
+    hints.push({ code: 'needs_review_status', text: `MR уже на ревью, а статус «${status}»` });
+  }
+  if (readyToMerge && open.some((m) => m.blockers.some((b) => b.code === 'conflict' || b.code === 'need_rebase'))) {
+    hints.push({ code: 'ready_but_conflict', text: 'Ready to merge, но мержить нельзя: конфликт' });
+  } else if (readyToMerge && open.some((m) => !m.approvedOk)) {
+    hints.push({ code: 'ready_not_approved', text: 'Ready to merge, но не все MR одобрены' });
+  }
+  if (level && !open.length && mrs.length === 0) {
+    hints.push({ code: 'review_without_mr', text: 'В Code Review, но открытых MR нет' });
+  }
+  if (level && open.length && open.every((m) => m.approvedOk && !m.blockers.length)) {
+    hints.push({ code: 'all_approved', text: 'Все MR одобрены — статус не сдвинут' });
+  }
+  return hints;
+}
+
+/** Время: секунды Jira → прогресс. */
+function timeProgress(tt, claudeSeconds = 0) {
+  const est = tt?.originalEstimateSeconds || 0;
+  const spent = tt?.timeSpentSeconds || 0;
+  if (!est && !spent) return { percent: 0, over: false, est, spent, label: 'нет оценки', claudeSeconds };
+  const percent = est ? Math.round((spent / est) * 100) : 100;
+  const over = est > 0 && spent > est;
+  const label = `${fmtDuration(spent)} / ${est ? fmtDuration(est) : '?'}${over ? ` · +${fmtDuration(spent - est)}` : ''}`;
+  return { percent: Math.min(100, percent), over, est, spent, label, claudeSeconds };
+}
+
+function fmtDuration(sec) {
+  sec = Math.round(sec || 0);
+  if (sec < 60) return sec ? `${sec}с` : '0ч';
+  const h = Math.floor(sec / 3600);
+  const m = Math.round((sec % 3600) / 60);
+  if (!h) return `${m}м`;
+  return m ? `${h}ч ${m}м` : `${h}ч`;
+}
+
+/** Строка «1h 30m», «2ч 15м», «45m», «1.5h» → секунды (для ворклога). */
+function parseDuration(text) {
+  const s = String(text || '').trim().toLowerCase().replace(',', '.');
+  if (!s) return 0;
+  let total = 0;
+  let matched = false;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*(w|н|d|д|h|ч|m|м)/g)) {
+    matched = true;
+    const v = parseFloat(m[1]);
+    const unit = { w: 5 * 8 * 3600, н: 5 * 8 * 3600, d: 8 * 3600, д: 8 * 3600, h: 3600, ч: 3600, m: 60, м: 60 }[m[2]];
+    total += v * unit;
+  }
+  if (!matched && /^\d+(\.\d+)?$/.test(s)) total = parseFloat(s) * 3600; // голое число = часы
+  return Math.round(total);
+}
+
+/** Разбор строки вывода `claude -p --output-format stream-json`. */
+function parseStreamLine(line) {
+  let ev;
+  try { ev = JSON.parse(line); } catch { return line.trim() ? [{ kind: 'raw', text: line }] : []; }
+  const out = [];
+  if (ev.type === 'system' && ev.subtype === 'init') {
+    out.push({ kind: 'init', sessionId: ev.session_id, text: `Сессия ${ev.session_id}, модель ${ev.model || '?'}` });
+  } else if (ev.type === 'assistant') {
+    for (const c of ev.message?.content || []) {
+      if (c.type === 'text' && c.text?.trim()) out.push({ kind: 'text', text: c.text });
+      else if (c.type === 'tool_use') out.push({ kind: 'tool', text: describeTool(c.name, c.input) });
+    }
+  } else if (ev.type === 'user') {
+    for (const c of ev.message?.content || []) {
+      if (c.type === 'tool_result' && c.is_error) {
+        const t = typeof c.content === 'string' ? c.content : (c.content || []).map((x) => x.text || '').join('\n');
+        out.push({ kind: 'error', text: t.slice(0, 600) });
+      }
+    }
+  } else if (ev.type === 'result') {
+    out.push({
+      kind: 'result', text: ev.result || '', isError: !!ev.is_error || ev.subtype !== 'success',
+      costUsd: ev.total_cost_usd, turns: ev.num_turns, sessionId: ev.session_id, durationMs: ev.duration_ms,
+    });
+  }
+  return out;
+}
+
+function describeTool(name, input = {}) {
+  switch (name) {
+    case 'Bash': return `$ ${input.command}`;
+    case 'Read': return `Читает ${input.file_path}`;
+    case 'Edit': case 'MultiEdit': return `Правит ${input.file_path}`;
+    case 'Write': return `Создаёт ${input.file_path}`;
+    case 'Grep': return `Ищет «${input.pattern}»`;
+    case 'Glob': return `Файлы ${input.pattern}`;
+    case 'TodoWrite': return `План: ${(input.todos || []).map((t) => (t.status === 'completed' ? '✓ ' : '• ') + t.content).join('; ')}`;
+    default: return `${name} ${JSON.stringify(input).slice(0, 200)}`;
+  }
+}
+
+/** Имя ветки по шаблону: {key}-{line} → NHQ-6774-hq */
+function branchName(template, key, line) {
+  return String(template || '{key}-{line}').replace('{key}', key).replace('{line}', line).replace(/-+$/, '');
+}
+
+function projectForIssue(projects, issueKey) {
+  const p = String(issueKey).split('-')[0].toUpperCase();
+  return (projects || []).find((x) => String(x.jiraProject).trim().toUpperCase() === p) || null;
+}
+
+/** Линия (hq/dev) по целевой ветке MR в настройках репозитория. */
+function lineForTarget(repoCfg, targetBranch) {
+  const bases = repoCfg?.bases || {};
+  return Object.keys(bases).find((line) => bases[line] === targetBranch) || targetBranch;
+}
+
+/** git@host:hq/hq.git, https://host/hq/hq.git, ssh://git@host:22/hq/hq → hq/hq */
+function normalizeRepoUrl(url) {
+  let s = String(url || '').trim().toLowerCase();
+  const hadProto = /^[a-z+]+:\/\//.test(s);
+  s = s.replace(/^[a-z+]+:\/\//, '');        // протокол
+  const hadUser = /^[^@/]+@/.test(s);
+  s = s.replace(/^[^@/]+@/, '');             // user@
+  // хост срезаем, только если он есть: был протокол/user@ или первый сегмент похож на домен (git.netevia.dev:…)
+  if (hadProto || hadUser || /^[^/:]+\.[^/:]+[:/]/.test(s)) s = s.replace(/^[^/:]+(:\d+)?[:/]/, '');
+  return s.replace(/\.git$/, '').replace(/^\/+|\/+$/g, '');
+}
+
+/** URL сабмодулей из текста .gitmodules → нормализованные пути проектов. */
+function submoduleProjects(gitmodulesText, baseProjectPath = '') {
+  const out = [];
+  for (const m of String(gitmodulesText || '').matchAll(/^\s*url\s*=\s*(.+)$/gm)) {
+    let u = m[1].trim();
+    if (u.startsWith('../') && baseProjectPath) {
+      // относительный url — от url основного проекта, как в git: ../x от hq/hq → hq/x
+      const parts = baseProjectPath.split('/');
+      for (const seg of u.split('/')) {
+        if (seg === '..') parts.pop();
+        else if (seg && seg !== '.') parts.push(seg);
+      }
+      u = parts.join('/');
+    }
+    out.push(normalizeRepoUrl(u));
+  }
+  return out;
+}
+
+// ---------- Время в часовом поясе (для отчёта к дейлику) ----------
+
+/** Части даты в поясе tz: { y, mo, d, h, mi, wd } (wd: 0 = вс). */
+function zonedParts(ts, tz) {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short' });
+  const p = Object.fromEntries(f.formatToParts(new Date(ts)).map((x) => [x.type, x.value]));
+  const wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday);
+  return { y: +p.year, mo: +p.month, d: +p.day, h: +p.hour % 24, mi: +p.minute, wd };
+}
+
+/** Локальное время в поясе tz → момент UTC (с учётом перехода на летнее/зимнее время). */
+function zonedToUtc(y, mo, d, h, mi, tz) {
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  let ts = guess;
+  for (let i = 0; i < 2; i++) {
+    const p = zonedParts(ts, tz);
+    const asUtc = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi);
+    ts = guess - (asUtc - ts);
+  }
+  return ts;
+}
+
+const ymd = (y, mo, d) => `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+/**
+ * Окно отчёта к дейлику на сегодня (в поясе tz):
+ * date — сегодняшняя дата там; due — сегодня в time; from — time предыдущего рабочего дня (в пн — пятница).
+ */
+function dailyWindow(nowTs, { tz = 'America/New_York', time = '07:00', weekdaysOnly = true } = {}) {
+  const [hh, mm] = String(time).split(':').map(Number);
+  const t = zonedParts(nowTs, tz);
+  const isWorkday = !weekdaysOnly || (t.wd >= 1 && t.wd <= 5);
+  // предыдущий (рабочий) день
+  let back = 1;
+  const wdOf = (n) => new Date(Date.UTC(t.y, t.mo - 1, t.d - n)).getUTCDay();
+  while (weekdaysOnly && [0, 6].includes(wdOf(back))) back++;
+  const prev = new Date(Date.UTC(t.y, t.mo - 1, t.d - back));
+  return {
+    date: ymd(t.y, t.mo, t.d),
+    isWorkday,
+    due: zonedToUtc(t.y, t.mo, t.d, hh, mm, tz),
+    from: zonedToUtc(prev.getUTCFullYear(), prev.getUTCMonth() + 1, prev.getUTCDate(), hh, mm, tz),
+    fromDate: ymd(prev.getUTCFullYear(), prev.getUTCMonth() + 1, prev.getUTCDate()),
+  };
+}
+
+/** Мои нерешённые треды в MR (я начала тред, он resolvable и не решён) — для повторного раунда ревью. */
+function myOpenThreads(discussions, me) {
+  const out = [];
+  for (const d of discussions || []) {
+    const n = userNotes(d);
+    if (!n.length) continue;
+    const f = n[0];
+    const l = n[n.length - 1];
+    if (f.author?.username !== me || !f.resolvable || f.resolved) continue;
+    out.push({ ...threadInfo(d, f, l), severity: findingSeverity(f.body), authorReplied: l.author?.username !== me });
+  }
+  return out;
+}
+
+/**
+ * Вопросы агента к человеку из итогового текста: строки «QUESTION: …» (так просим отвечать в промптах).
+ */
+function parseQuestions(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    // QUESTION: …, - QUESTION: …, **QUESTION**: …, **QUESTION:** …
+    const m = line.match(/^\s*(?:[-*]\s+)?\**QUESTION\**\s*:\s*\**\s*(.+)$/i);
+    if (m && m[1].trim()) out.push(m[1].trim());
+  }
+  return out;
+}
+
+/**
+ * Разбор ответа `claude -p "/usage"`: строки вида «Current session: 37% used · resets Dec 14, 3:30pm (Europe/Kyiv)».
+ * → { limits: [{ key, label, used, left, resets }], details }
+ */
+function parseUsage(text) {
+  const limits = [];
+  const lines = String(text || '').split('\n');
+  for (const line of lines) {
+    const m = line.match(/^\s*(Current [^:]+):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*[·•-]\s*resets\s+(.+))?\s*$/i);
+    if (!m) continue;
+    const raw = m[1].trim();
+    const used = Math.min(100, Math.round(parseFloat(m[2])));
+    let label = raw;
+    let key = raw.toLowerCase();
+    if (/^current session$/i.test(raw)) { label = 'Сессия (5 ч)'; key = 'session'; }
+    else {
+      const w = raw.match(/^current week\s*\(([^)]+)\)$/i);
+      if (w) {
+        const model = w[1].trim();
+        label = /^all models$/i.test(model) ? 'Неделя, все модели' : `Неделя, ${model}`;
+        key = /^all models$/i.test(model) ? 'week' : `week:${model.toLowerCase()}`;
+      }
+    }
+    limits.push({ key, label, used, left: 100 - used, resets: m[3] ? m[3].trim() : '' });
+  }
+  const i = lines.findIndex((l) => /contributing to your limits/i.test(l));
+  const details = i >= 0 ? lines.slice(i).join('\n').trim() : '';
+  return { limits, details };
+}
+
+/**
+ * Ответ планировщика: JSON (можно в ```json …```) с волнами задач, которые можно делать параллельно.
+ * Приводит к виду { waves: [{ tasks, reason }], tasks: { KEY: {...} }, conflicts: [{ tasks, reason }], notes }
+ * и гарантирует, что каждая задача из keys попала ровно в одну волну.
+ */
+function parsePlan(text, keys = []) {
+  const s = String(text || '');
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  let raw = fenced ? fenced[1] : s;
+  const a = raw.indexOf('{');
+  const b = raw.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('Claude не вернул план в формате JSON');
+  raw = raw.slice(a, b + 1);
+  let j;
+  try { j = JSON.parse(raw); } catch (e) { throw new Error(`План не разобрался как JSON: ${e.message}`); }
+  const known = new Set(keys.map((k) => String(k).toUpperCase()));
+  const seen = new Set();
+  const waves = [];
+  for (const w of Array.isArray(j.waves) ? j.waves : []) {
+    const tasks = (Array.isArray(w.tasks) ? w.tasks : []).map((k) => String(k).toUpperCase())
+      .filter((k) => (!known.size || known.has(k)) && !seen.has(k) && seen.add(k));
+    if (tasks.length) waves.push({ tasks, reason: String(w.reason || '') });
+  }
+  const missing = [...known].filter((k) => !seen.has(k));
+  if (missing.length) waves.push({ tasks: missing, reason: 'Claude не распределил эти задачи — проверь вручную' });
+  const conflicts = (Array.isArray(j.conflicts) ? j.conflicts : [])
+    .map((c) => ({ tasks: (c.tasks || []).map((k) => String(k).toUpperCase()), reason: String(c.reason || '') }))
+    .filter((c) => c.tasks.length >= 2);
+  const tasks = {};
+  for (const [k, v] of Object.entries(j.tasks || {})) {
+    const model = String(v?.model || '').toLowerCase();
+    tasks[String(k).toUpperCase()] = {
+      summary: String(v?.summary || ''), areas: Array.isArray(v?.areas) ? v.areas.map(String) : [],
+      size: String(v?.size || ''), risk: String(v?.risk || ''),
+      level: String(v?.level || '').toUpperCase(),
+      model: ['sonnet', 'opus', 'haiku'].includes(model) ? model : '',
+      modelReason: String(v?.modelReason || ''),
+      questions: (Array.isArray(v?.questions) ? v.questions : []).map(String).filter((q) => q.trim()),
+    };
+  }
+  return { waves, conflicts, tasks, notes: String(j.notes || '') };
+}
+
+/**
+ * Новые замечания ревью, которые агент не опубликовал, а вернул на решение человеку:
+ * блок ```json {"findings":[{severity,file,line,title,body}]}```. Нет блока → null (агент работал в обычном режиме).
+ */
+function parseFindings(text) {
+  const s = String(text || '');
+  const blocks = [...s.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]);
+  for (const b of blocks.reverse()) {
+    if (!/"findings"/.test(b)) continue;
+    try {
+      const j = JSON.parse(b.slice(b.indexOf('{'), b.lastIndexOf('}') + 1));
+      return (Array.isArray(j.findings) ? j.findings : []).map((f) => ({
+        severity: String(f.severity || '').toLowerCase(),
+        file: String(f.file || ''),
+        line: f.line ? Number(f.line) : null,
+        title: String(f.title || ''),
+        body: String(f.body || ''),
+      })).filter((f) => f.title || f.body);
+    } catch { /* следующий блок */ }
+  }
+  return null;
+}
+
+/** Переход «в работу» из списка переходов Jira: по целевому статусу (у NHQ переход зовётся «Ход запуска»). */
+function pickInProgress(list) {
+  return (list || []).find((x) => /^(в работе|in progress)$/i.test(x.to || ''))
+    || (list || []).find((x) => x.toCategory === 'indeterminate' && !/review|testing|merge/i.test(x.to || ''))
+    || null;
+}
+
+/** Слово в роде разработчика: gender 'f' | 'm' | '' (нейтрально). */
+function byGender(gender, f, m, n) {
+  return gender === 'f' ? f : gender === 'm' ? m : (n ?? m);
+}
+
+/** Для агента: как обращаться к разработчику (одной строкой, без %: идёт через cmd.exe). */
+function genderNote(gender) {
+  if (gender === 'f') return 'The developer you are working with is a woman: when you write to her in Russian, use feminine forms (ты сделала, ты права, проверь сама).';
+  if (gender === 'm') return 'The developer you are working with is a man: when you write to him in Russian, use masculine forms (ты сделал, ты прав, проверь сам).';
+  return '';
+}
+
+/** Аргумент для cmd.exe (shell: true на Windows). */
+function quoteCmdArg(a) {
+  const s = String(a);
+  if (/^[A-Za-z0-9_\-.:/\\=]+$/.test(s)) return s;
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+module.exports = {
+  extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, describeTool, branchName,
+  projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
+  zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
+  pickInProgress,
+};
