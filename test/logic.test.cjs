@@ -595,6 +595,14 @@ test('reviewWorktreeSection: путь вместо .claude/worktrees; без п�
   assert.match(t, /INSTEAD of `\.claude\/worktrees\/mr-review-<mrid>`/);
 });
 
+test('defaultWorktreesDir: диск D, если домашняя папка на C', () => {
+  const { defaultWorktreesDir } = require('../electron/logic.cjs');
+  assert.equal(defaultWorktreesDir({ home: 'C:\\Users\\Anna', hasD: true }), 'D:\\threadwork-worktrees');
+  assert.equal(defaultWorktreesDir({ home: 'C:\\Users\\Anna', hasD: false }), 'C:\\Users\\Anna\\threadwork-worktrees');
+  assert.equal(defaultWorktreesDir({ home: 'E:\\home', hasD: true }), 'E:\\home\\threadwork-worktrees');
+  assert.equal(defaultWorktreesDir({ home: '/home/a', hasD: false }), '/home/a/threadwork-worktrees');
+});
+
 test('devWorktreePath: в папке задач или внутри клона', () => {
   assert.equal(L.devWorktreePath({ root: 'D:\\wt\\NHQ-1-hq', repoName: 'hq', repoPath: 'D:\\src\\SC', key: 'NHQ-1', line: 'hq' }), 'D:/wt/NHQ-1-hq/hq');
   assert.equal(L.devWorktreePath({ inClone: true, root: 'D:\\wt\\NHQ-1-hq', repoName: 'hq.tests', repoPath: 'D:\\src\\SC\\master\\hq.tests\\', key: 'NHQ-1', line: 'hq' }), 'D:/src/SC/master/hq.tests/.claude/worktrees/NHQ-1-hq');

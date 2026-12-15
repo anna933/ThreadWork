@@ -72,7 +72,7 @@ function merge(def, val) {
 function getSettings() {
   const s = merge(DEFAULTS, readJson('settings.json', {}));
   delete s.slack; // интеграция со Slack убрана; старый ключ в settings.json игнорируется
-  if (!s.dev.worktreesDir) s.dev.worktreesDir = path.join(app.getPath('home'), 'threadwork-worktrees');
+  if (!s.dev.worktreesDir) s.dev.worktreesDir = require('./logic.cjs').defaultWorktreesDir({ home: app.getPath('home'), hasD: process.platform === 'win32' && fs.existsSync('D:\\') });
   if (!s.review.reposDir) {
     // по умолчанию — папка, где лежит клон первого репозитория проекта (D:\source\repos\SalesCentral → D:\source\repos)
     const first = s.projects.flatMap((p) => p.repos).find((r) => r.path)?.path;

@@ -533,6 +533,13 @@ function isUnder(p, roots) {
  * Путь worktree репозитория для разработки задачи. inClone — внутри клона (.claude/worktrees/<KEY>-<линия>),
  * иначе подпапка папки задачи (root/<репозиторий>), как раньше.
  */
+// Папка задач по умолчанию: на диске D, если он есть и домашняя папка на C (C обычно маленький), иначе в домашней папке.
+function defaultWorktreesDir({ home, hasD }) {
+  const h = String(home || '');
+  if (hasD && /^c:/i.test(h)) return 'D:\\threadwork-worktrees';
+  return `${h.replace(/[\\/]+$/, '')}${h.includes('/') && !h.includes('\\') ? '/' : '\\'}threadwork-worktrees`;
+}
+
 function devWorktreePath({ inClone, root, repoPath, repoName, key, line }) {
   const norm = (s) => String(s || '').replace(/[\\/]+/g, '/').replace(/\/$/, '');
   if (inClone && repoPath) return `${norm(repoPath)}/.claude/worktrees/${String(`${key}-${line}`).replace(/[^\w.-]+/g, '_')}`;
@@ -930,7 +937,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, devWorktreePath, reviewWorktreePath, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
   pickInProgress,
