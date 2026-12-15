@@ -283,7 +283,7 @@ export function ApprovalAsks({ run, compact = false }) {
   );
 }
 
-/** Нерешённые замечания ревьюеров к моим MR задачи, которые ждут моего ответа: люди + /mr-review (без Duo). */
+/** Нерешённые замечания ревьюеров к моим MR задачи, которые ждут моего ответа: люди, /mr-review и Duo. */
 export function reviewerThreads(i) {
   return i.mrs
     .filter((m) => m.mine && m.state === 'opened' && m.author)
