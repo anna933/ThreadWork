@@ -140,7 +140,11 @@ function myReview({ discussions, approvals = [], lastCommitAt, me }) {
   const replied = open.filter((t) => t.authorReplied);
   const waiting = open.filter((t) => !t.authorReplied);
   const reviewed = !!appr || mine.length > 0 || myGeneral > 0;
-  const newCommits = reviewed && lastCommitAt ? utc(lastCommitAt) > myLast : false;
+  let newCommits = reviewed && lastCommitAt ? utc(lastCommitAt) > myLast : false;
+  // мой апрув пережил push — GitLab не стал его сбрасывать (обычно это merge целевой ветки, а не новые изменения автора):
+  // заново ревьюить не нужно, статус «мой апрув стоит», а про коммиты после апрува — только пометка
+  const commitsAfterApproval = !!appr && newCommits;
+  if (appr) newCommits = false;
 
   const states = [];
   if (!reviewed) states.push('not_reviewed');
@@ -152,7 +156,7 @@ function myReview({ discussions, approvals = [], lastCommitAt, me }) {
   if (!states.length) states.push('waiting_author');
 
   return {
-    state: states[0], states, approved: !!appr, myLast, replied, waiting,
+    state: states[0], states, approved: !!appr, commitsAfterApproval, myLast, replied, waiting,
     needsAction: ['not_reviewed', 'author_replied', 'new_commits', 'resolved_not_approved'].includes(states[0]),
   };
 }

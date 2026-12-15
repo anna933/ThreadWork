@@ -142,7 +142,8 @@ export function mrStatus(m) {
       not_reviewed: ['bad', g('не смотрела', 'не смотрел', 'не просмотрено')], author_replied: ['warn', 'автор ответил'], new_commits: ['warn', 'новые коммиты'],
       resolved_not_approved: ['warn', 'решено, апрувнуть?'], waiting_author: ['neu', 'жду автора'], approved: ['ok', g('я апрувнула', 'я апрувнул', 'мой апрув стоит')],
     };
-    const s = map[m.review.state] || ['neu', m.review.state];
+    let s = map[m.review.state] || ['neu', m.review.state];
+    if (m.review.state === 'approved' && m.review.commitsAfterApproval) s = [s[0], `${s[1]} · были коммиты после апрува`];
     return conflict ? [s[0], `${s[1]} · конфликт`] : s;
   }
   if (conflict) return ['bad', 'конфликт'];

@@ -121,8 +121,10 @@ test('myReview: состояния по приоритету', () => {
   const r = L.myReview({ discussions: resolved, approvals: appr, me: 'anna', lastCommitAt: '2026-12-10T00:00:00Z' });
   assert.equal(r.state, 'approved');
   assert.equal(r.needsAction, false);
-  // коммит после апрува → перепроверить
-  assert.equal(L.myReview({ discussions: resolved, approvals: appr, me: 'anna', lastCommitAt: '2026-12-12T00:00:00Z' }).state, 'new_commits');
+  // коммит после апрува, а GitLab апрув не сбросил → апрув стоит, только пометка
+  const after = L.myReview({ discussions: resolved, approvals: appr, me: 'anna', lastCommitAt: '2026-12-12T00:00:00Z' });
+  assert.equal(after.state, 'approved');
+  assert.equal(after.commitsAfterApproval, true);
 });
 
 test('mrReviewStatus: Summary новее последнего коммита', () => {
@@ -136,8 +138,9 @@ test('время коммита с поясом +04:00 сравнивается 
   // коммит 13:42+04:00 = 09:42Z, апрув в 09:54Z — коммит раньше апрува, «новых коммитов» нет
   const appr = [{ username: 'anna', approvedAt: '2026-12-14T09:54:49.512Z' }];
   assert.equal(L.myReview({ discussions: [], approvals: appr, lastCommitAt: '2026-12-14T13:42:19.000+04:00', me: 'anna' }).state, 'approved');
-  // а коммит 14:00+04:00 = 10:00Z — после апрува
-  assert.equal(L.myReview({ discussions: [], approvals: appr, lastCommitAt: '2026-12-14T14:00:00.000+04:00', me: 'anna' }).state, 'new_commits');
+  // а коммит 14:00+04:00 = 10:00Z — после апрува (апрув не сброшен — пометка)
+  assert.equal(L.myReview({ discussions: [], approvals: appr, lastCommitAt: '2026-12-14T14:00:00.000+04:00', me: 'anna' }).commitsAfterApproval, true);
+  assert.equal(L.myReview({ discussions: [], approvals: appr, lastCommitAt: '2026-12-14T13:42:19.000+04:00', me: 'anna' }).commitsAfterApproval, false);
   const d = [thread(note('anna', 'mr-review Summary (head x): ok', { at: '2026-12-14T09:50:00.000Z' }))];
   assert.equal(L.mrReviewStatus(d, '2026-12-14T13:42:19.000+04:00').current, true);
 });
@@ -540,4 +543,13 @@ test('conflictPrompt is self-contained for a fresh session', () => {
   assert.match(p, /NHQ-1 — Do things/);
   assert.match(p, /D:\/wt\/hq/);
   assert.match(p, /git merge origin\/dev/);
+});
+
+test('myReview: approval kept by GitLab after new commits stays approved, with a note', () => {
+  const L2 = require('../electron/logic.cjs');
+  const resolved = [{ notes: [{ author: { username: 'anna' }, body: 'fix', resolvable: true, resolved: true, created_at: '2026-12-09T00:00:00Z' }] }];
+  const r = L2.myReview({ discussions: resolved, me: 'anna', approvals: [{ username: 'anna', approvedAt: '2026-12-11T00:00:00Z' }], lastCommitAt: '2026-12-12T00:00:00Z' });
+  assert.equal(r.state, 'approved');
+  assert.equal(r.commitsAfterApproval, true);
+  assert.equal(r.needsAction, false);
 });
