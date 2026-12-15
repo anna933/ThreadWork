@@ -533,3 +533,11 @@ test('modelCatalog: newest of each family first, the rest as other models', () =
   assert.equal(c.defaultModel, 'opus[1m]');
   assert.equal(c.defaultEffort, 'high');
 });
+
+test('conflictPrompt is self-contained for a fresh session', () => {
+  const { conflictPrompt } = require('../electron/prompt.cjs');
+  const p = conflictPrompt({ key: 'NHQ-1', summary: 'Do things', mr: { ref: 'hq!1', iid: 1, source_branch: 'f', target_branch: 'dev' }, repo: { name: 'hq', worktree: 'D:/wt/hq' } });
+  assert.match(p, /NHQ-1 — Do things/);
+  assert.match(p, /D:\/wt\/hq/);
+  assert.match(p, /git merge origin\/dev/);
+});

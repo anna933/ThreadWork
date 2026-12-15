@@ -211,6 +211,10 @@ export default function Settings({ initial, onSaved, onUi }) {
             <span>Команда claude</span><input value={s.dev.claudePath} onChange={(e) => set('dev.claudePath', e.target.value)} />
             <span>Модель и усилие</span>
             <span><ModelPicker model={s.dev.model} effort={s.dev.effort || ''} onModel={(v) => set('dev.model', v)} onEffort={(v) => set('dev.effort', v)} /></span>
+            <span>Модель для конфликтов</span>
+            <span><ModelPicker model={s.dev.conflictModel ?? 'sonnet'} effort={s.dev.conflictEffort ?? 'medium'} onModel={(v) => set('dev.conflictModel', v)} onEffort={(v) => set('dev.conflictEffort', v)} /></span>
+            <span />
+            <span className="xs muted">«Разрешить конфликт» запускает новую короткую сессию на этой модели, а не продолжает дорогую сессию разработки.</span>
             <span>Модель для пересказа задач</span><input value={s.dev.summaryModel} placeholder="haiku" onChange={(e) => set('dev.summaryModel', e.target.value)} />
             <span>Режим разрешений</span>
             <span>

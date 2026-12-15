@@ -53,10 +53,11 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model }) {
   return L.join('\n');
 }
 
-function conflictPrompt({ key, mr, repo }) {
+function conflictPrompt({ key, mr, repo, summary }) {
+  // отдельная короткая сессия (не продолжение разработки) — всё нужное для merge здесь
   return [
-    `MR ${mr.ref} (${key}) нельзя смержить: ветка \`${mr.source_branch}\` конфликтует с \`${mr.target_branch}\`.`,
-    `Работай в подпапке \`${repo.name}/\`.`,
+    `MR ${mr.ref} (${key}${summary ? ` — ${summary}` : ''}) нельзя смержить: ветка \`${mr.source_branch}\` конфликтует с \`${mr.target_branch}\`.`,
+    `Работай в подпапке \`${repo.name}/\`${repo.worktree ? ` (${repo.worktree})` : ''}. Смысл изменений задачи смотри в \`git log origin/${mr.target_branch}..HEAD\` и в описании MR (\`glab mr view ${mr.iid || ''}\`).`,
     '',
     '1. `git fetch origin` и `git merge origin/' + mr.target_branch + '` (именно merge, не rebase — чтобы не нужен был force-push).',
     '2. Разреши конфликты, сохранив смысл обеих сторон: изменения задачи и то, что пришло в целевую ветку. Если сторону выбрать нельзя без человека — выбери наиболее безопасный вариант и опиши в отчёте.',

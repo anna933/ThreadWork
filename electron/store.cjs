@@ -32,6 +32,8 @@ const DEFAULTS = {
     claudePath: 'claude',
     model: '',
     effort: '', // усилие Claude для разработки; пусто — по умолчанию Claude Code
+    conflictModel: 'sonnet', // разрешение конфликтов — отдельная короткая сессия на модели подешевле
+    conflictEffort: 'medium',
     summaryModel: 'haiku',
     permissionMode: 'acceptEdits',
     allowedTools: 'Bash(git:*) Bash(glab:*) Bash(dotnet:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(yarn:*) Bash(pnpm:*)',

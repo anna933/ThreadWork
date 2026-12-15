@@ -558,7 +558,7 @@ class DevRunner extends EventEmitter {
       const repo = project.repos.find((x) => x.name === job.repoName);
       const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr' });
       prompt = job.kind === 'conflict'
-        ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws })
+        ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws, summary: r.summary })
         : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => '') });
     } else if (job.kind === 'review') {
       await this.executeReview(r, job, settings.dev);
@@ -580,8 +580,26 @@ class DevRunner extends EventEmitter {
     } else {
       prompt = job.message;
     }
-    const out = await this.spawnClaude(r, prompt, settings.dev, resume);
+    // конфликт — новая короткая сессия на своей модели (по умолчанию Sonnet, усилие medium):
+    // продолжение сессии разработки тянуло бы весь её контекст на Opus и стоило в разы дороже
+    let spawnOpts = {};
+    let devSession = null;
+    if (job.kind === 'conflict') {
+      const d = settings.dev;
+      spawnOpts = { model: d.conflictModel ?? 'sonnet', effort: d.conflictEffort ?? 'medium' };
+      devSession = r.sessionId;
+      resume = false;
+      this.log(r, { kind: 'info', text: `Конфликт — новая сессия: модель ${spawnOpts.model || 'по умолчанию Claude Code'}, усилие ${spawnOpts.effort || 'по умолчанию'}` });
+    }
+    const out = await this.spawnClaude(r, prompt, settings.dev, resume, spawnOpts);
     await this.finish(r, statusOf(out), out.errBuf);
+    // после конфликта чат снова продолжает сессию разработки (если агент не ждёт ответа по конфликту)
+    if (devSession && !r.needsAnswer) {
+      r.sessionId = devSession;
+      r.context = null;
+      this.log(r, { kind: 'info', text: 'Дальше чат продолжает сессию разработки' });
+      this.touch(r);
+    }
   }
 
   async executeReview(r, job, dev) {
