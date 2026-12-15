@@ -486,6 +486,16 @@ test('reviewFixPrompt: свои треды саморевью резолвить
   assert.match(txt, /resolved=true/);
 });
 
+test('reviewFixPrompt: ревьюер оставил тред открытым — короткое подтверждение, без правок кода', () => {
+  const mr = { projectPath: 'hq/clients/fd.fiserv.client', iid: 36, ref: 'fd.fiserv.client!36', url: 'u', source_branch: 'a', target_branch: 'main' };
+  const txt = P.reviewFixPrompt({ key: 'NHQ-6770', host: 'git.x', me: 'apavlova', items: [{ mr, repo: { name: 'fd.fiserv.client' }, threads: [
+    { id: 'c9', authorName: 'Oleksandr', authorUsername: 'obuchynskyi', body: 'mr-review [major] posAuthentication', lastAuthorName: 'Oleksandr', lastBody: 'Keeping this open as the tracking anchor' },
+  ] }] });
+  assert.match(txt, /оставляет тред открытым до внешнего события/);
+  assert.match(txt, /всё равно ответь одной короткой строкой/);
+  assert.match(txt, /Keeping this open as the tracking anchor/);
+});
+
 test('threadsPrompt: Duo — ответить и резолвить; полный путь worktree', () => {
   const mr = { projectPath: 'hq/hq', iid: 2, ref: 'hq!2', url: 'u', source_branch: 'a', target_branch: 'b' };
   const txt = P.threadsPrompt({ key: 'NHQ-2', mr, repo: { name: 'hq', worktree: 'D:\\wt\\nhq-2' }, host: 'git.x', me: 'apavlova', threads: [
