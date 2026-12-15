@@ -12,7 +12,8 @@ const DEFAULTS = {
   // Tempo: списание времени Claude с атрибутом «Claude AI …»; токен — в secrets (safeStorage)
   tempo: { baseUrl: 'https://api.tempo.io/4' },
   // Где искать клоны репозиториев для ревью MR, которых нет в настройках проектов
-  review: { reposDir: '' },
+  // worktreesDir — папка для worktree ревью; пусто — внутри клона (.claude/worktrees), как велит /mr-review
+  review: { reposDir: '', worktreesDir: '' },
   // Отчёт к дейлику: по будням строго в 7:00 EST (UTC−5 круглый год, без перехода на летнее время)
   daily: { enabled: true, time: '07:00', timezone: 'Etc/GMT+5', weekdaysOnly: true, useClaude: true },
   // Проект Jira → линии (целевые ветки) и репозитории. bases: линия → целевая ветка в этом репозитории.

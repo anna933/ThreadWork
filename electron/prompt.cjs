@@ -171,4 +171,16 @@ function recheckSection({ mr, threads, host }) {
   return L.join('\n');
 }
 
-module.exports = { taskPrompt, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection };
+/** Worktree ревью в папке из настроек вместо .claude/worktrees в клоне. Вставляется перед текстом /mr-review. */
+function reviewWorktreeSection(wt) {
+  if (!wt) return '';
+  return [
+    '## Where the review worktree lives',
+    `Use the absolute path \`${wt}\` as the review worktree INSTEAD of \`.claude/worktrees/mr-review-<mrid>\` (submodule flow: instead of \`<root>/.claude/worktrees/mr-review-<mrid>-<project>\`) everywhere the procedure below names it:`,
+    `\`git worktree add --detach ${wt} origin/<source_branch>\`, then \`cd ${wt}\`; if it already exists (an earlier round), reuse it and refresh it as the procedure says.`,
+    'Do not create a worktree under .claude/worktrees of the clone. Give this path in the final report.',
+    '',
+  ].join('\n');
+}
+
+module.exports = { taskPrompt, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };

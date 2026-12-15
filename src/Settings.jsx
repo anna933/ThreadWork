@@ -196,7 +196,7 @@ export default function Settings({ initial, onSaved, onUi }) {
         <fieldset>
           <legend>Claude Code</legend>
           <div className="grid2">
-            <span>Папка для worktree</span>
+            <span>Папка для worktree разработки</span>
             <span style={{ display: 'flex', gap: 4 }}>
               <input style={{ flex: 1 }} value={s.dev.worktreesDir} onChange={(e) => set('dev.worktreesDir', e.target.value)} />
               <button className="small" onClick={async () => { const d = await api.pickFolder(); if (d) set('dev.worktreesDir', d); }}>…</button>
@@ -208,6 +208,13 @@ export default function Settings({ initial, onSaved, onUi }) {
             </span>
             <span />
             <span className="xs muted">Здесь ищется клон репозитория MR, если его нет в проектах выше. Не нашёлся — репозиторий клонируется во временную папку и удаляется после ревью.</span>
+            <span>Папка для worktree ревью</span>
+            <span style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <input style={{ flex: 1 }} value={s.review?.worktreesDir || ''} placeholder="в клоне: .claude\worktrees" onChange={(e) => setS({ ...s, review: { ...s.review, worktreesDir: e.target.value } })} />
+              <button className="small" onClick={async () => { const d = await api.pickFolder(); if (d) setS({ ...s, review: { ...s.review, worktreesDir: d } }); }}>…</button>
+            </span>
+            <span />
+            <span className="xs muted">Пусто — как в /mr-review: внутри клона, в .claude\worktrees\mr-review-&lt;номер&gt;. Указана папка — worktree ревью создаётся в ней: mr-review-&lt;проект&gt;-&lt;номер&gt;. Уже созданные worktree не переносятся.</span>
             <span>Команда claude</span><input value={s.dev.claudePath} onChange={(e) => set('dev.claudePath', e.target.value)} />
             <span>Модель и усилие</span>
             <span><ModelPicker model={s.dev.model} effort={s.dev.effort || ''} onModel={(v) => set('dev.model', v)} onEffort={(v) => set('dev.effort', v)} /></span>

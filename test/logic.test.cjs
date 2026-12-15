@@ -580,3 +580,17 @@ test('reviewFixPrompt: conflict in a submodule MR asks to move the parent pointe
   assert.match(p, /git merge origin\/main/);
   assert.match(p, /сабмодуль `hq`/);
 });
+
+test('reviewWorktreePath: папка из настроек, проект и номер MR в имени; пусто — как велит /mr-review', () => {
+  assert.equal(L.reviewWorktreePath('D:\\wt\\review\\', { projectPath: 'hq/hq.tests', iid: 42 }), 'D:/wt/review/mr-review-hq_hq.tests-42');
+  assert.equal(L.reviewWorktreePath('', { projectPath: 'hq/hq', iid: 1 }), '');
+  assert.equal(L.reviewWorktreePath('  ', { projectPath: 'hq/hq', iid: 1 }), '');
+  assert.equal(L.reviewWorktreePath('D:/wt', { projectPath: 'hq/hq' }), '');
+});
+
+test('reviewWorktreeSection: путь вместо .claude/worktrees; без папки — ничего', () => {
+  assert.equal(P.reviewWorktreeSection(''), '');
+  const t = P.reviewWorktreeSection('D:/wt/mr-review-hq_hq-7');
+  assert.match(t, /git worktree add --detach D:\/wt\/mr-review-hq_hq-7 origin\/<source_branch>/);
+  assert.match(t, /INSTEAD of `\.claude\/worktrees\/mr-review-<mrid>`/);
+});

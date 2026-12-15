@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, effortFor, lastEffort } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, effortFor, lastEffort } = require('./logic.cjs');
 
 /** ~/.claude/settings.json — чтобы показать усилие (effort), которое Claude Code возьмёт по умолчанию. */
 function ccSettings() {
@@ -396,6 +396,9 @@ class DevRunner extends EventEmitter {
     }
     // после двух моих раундов (у коллеги) новые замечания — мне на решение, а не сразу в GitLab
     const askMode = !r.self && rounds >= 2;
+    // папка для worktree ревью из настроек; пусто — как велит /mr-review (.claude/worktrees в клоне)
+    const worktree = reviewWorktreePath(store.getSettings().review?.worktreesDir, mr);
+    if (worktree) fs.mkdirSync(path.dirname(worktree), { recursive: true });
     const prompt = [
       `Run the review procedure below. It is the /mr-review command taken from ${defRef}${sha ? ` (${sha})` : ''}, given inline so that it does not depend on the branch checked out in the local clone.`,
       'Use these files instead of the local copies the procedure names — never read those from the local working tree:',
@@ -404,11 +407,13 @@ class DevRunner extends EventEmitter {
       '',
       mr.iid ? `Round numbering: this is review round ${rounds + 1} of THIS reviewer on this MR (ThreadWork counts only this reviewer's own "mr-review Summary" notes; other reviewers and bots do not count). If the Summary note mentions a round, write exactly "round ${rounds + 1}".` : '',
       recheck,
+      prompts.reviewWorktreeSection(worktree),
       body,
     ].join('\n');
     return {
-      prompt, dir, askMode, rounds,
+      prompt, dir, askMode, rounds, worktree,
       info: `команда и контекст: ${defRef}${sha ? ` ${sha}` : ''}; правила: ${rulesFrom || 'нет'}${recheckCount ? `; перепроверка прежних замечаний: ${recheckCount}` : ''}`
+        + `${worktree ? `; worktree ревью: ${worktree}` : ''}`
         + `${askMode ? `; раунд ${rounds + 1} — новые замечания пришлю на решение, без публикации` : ''}`,
     };
   }
@@ -681,7 +686,7 @@ class DevRunner extends EventEmitter {
             // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
             cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : r.self ? REVIEW_SELF_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
             allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '', effort: r.effort || '',
-            addDirs: [assets.dir], tag: mr.ref, track, timeSink,
+            addDirs: [assets.dir, ...(assets.worktree ? [path.dirname(assets.worktree)] : [])], tag: mr.ref, track, timeSink,
           });
           // раунд 3+: агент вернул новые замечания, не публикуя их → мне на решение
           if (assets.askMode && statusOf(out) === 'done') {
@@ -689,7 +694,7 @@ class DevRunner extends EventEmitter {
             if (findings?.length) {
               pending = {
                 ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, round: assets.rounds + 1,
-                findings, sessionId: track.sessionId, cwd: target.cwd, model: job.model || '', state: 'ask',
+                findings, sessionId: track.sessionId, cwd: target.cwd, worktree: assets.worktree || '', model: job.model || '', state: 'ask',
                 cleanupDir: target.cleanup ? target.cwd : null,
               };
               r.findingAsks.push(pending);
@@ -755,6 +760,7 @@ class DevRunner extends EventEmitter {
     r.sessionId = ask.sessionId;
     const out = await this.spawnClaude(r, message, dev, true, {
       cwd: ask.cwd, allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: ask.model || '', effort: r.effort || '', tag: ask.ref,
+      addDirs: ask.worktree ? [path.dirname(ask.worktree)] : [],
       appendSystemPrompt: 'This is a non-interactive run started from the ThreadWork desktop app; nobody will answer questions. Follow the human decision in the message exactly. Never switch the branch of the main working tree.',
     });
     const st = statusOf(out);
