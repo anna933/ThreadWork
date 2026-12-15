@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import PlanModal from './Plan.jsx';
 import { ClaudeTimeBox } from './Time.jsx';
-import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, plural, renderMd } from './ui.jsx';
+import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd } from './ui.jsx';
 
 const SEV_ORDER = ['critical', 'major', 'minor', 'trivial'];
 function FindingsChip({ i }) {
@@ -113,6 +113,8 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
   const activeRun = waiting || runs.find((r) => ['running', 'preparing', 'queued'].includes(r.status)) || runs[0];
   const canStart = canStartDev(i);
   const hasFindings = i.assignedToMe && reviewFindings(i).total > 0;
+  // кнопке «Исправить замечания» хватает и тредов Duo / отвеченного саморевью — они не входят в hasFindings
+  const canFix = i.assignedToMe && reviewerThreads(i).length > 0;
   const state = cardState(i, conflictMrs, hasFindings, waiting);
   return (
     <div className={`card ${sel ? 'sel' : ''} ${state ? `st-${state}` : ''}`} onClick={onOpen}>
@@ -149,10 +151,10 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
           </Chip>
         ))}
       </div>
-      {(conflictMrs.length > 0 || canStart || hasFindings) && (
+      {(conflictMrs.length > 0 || canStart || canFix) && (
         <div className="cardacts">
-          {hasFindings && <FixReviewButton i={i} runs={runs} go={go} />}
-          {!hasFindings && conflictMrs.slice(0, 1).map((m) => (
+          {canFix && <FixReviewButton i={i} runs={runs} go={go} />}
+          {!canFix && conflictMrs.slice(0, 1).map((m) => (
             <button key={m.id} className="small" onClick={(e) => { e.stopPropagation(); resolveConflict(m, i, go); }}>Разрешить конфликт</button>
           ))}
           {canStart && !conflictMrs.length && <button className="small" onClick={(e) => { e.stopPropagation(); onStart(); }}>▶ В разработку</button>}
