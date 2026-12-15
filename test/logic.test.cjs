@@ -392,3 +392,18 @@ test('matchClaudeAttribute: значения Claude AI в атрибуте Tempo
   assert.deepEqual(m.missing, ['Claude AI Testing']); // «Testing» без Claude AI не подходит
   assert.equal(L.matchClaudeAttribute([{ key: 'x', type: 'STATIC_LIST', values: ['Research'] }]), null);
 });
+
+test('updateContext: заполнение контекста по usage основного агента и окну из result', () => {
+  let c = L.updateContext(null, { type: 'system', subtype: 'init', model: 'claude-opus-5-5' });
+  assert.equal(c.window, 200000);
+  c = L.updateContext(c, { type: 'assistant', message: { usage: { input_tokens: 10, cache_read_input_tokens: 80000, cache_creation_input_tokens: 9990, output_tokens: 10000 } } });
+  assert.equal(c.tokens, 100000);
+  assert.equal(c.pct, 50);
+  // ответы субагента не считаются
+  c = L.updateContext(c, { type: 'assistant', parent_tool_use_id: 't1', message: { usage: { input_tokens: 190000 } } });
+  assert.equal(c.tokens, 100000);
+  c = L.updateContext(c, { type: 'result', modelUsage: { 'claude-opus-5-5': { contextWindow: 1000000 } } });
+  assert.equal(c.window, 1000000);
+  assert.equal(c.pct, 10);
+  assert.equal(L.updateContext(null, { type: 'system', subtype: 'init', model: 'opus[1m]' }).window, 1000000);
+});

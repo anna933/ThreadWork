@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings } from './ui.jsx';
+import { ClaudeTimeBox } from './Time.jsx';
+import { LimitsBar } from './Usage.jsx';
 
 /**
  * Лог запуска → сообщения чата: мои сообщения, ответы Claude и свёрнутые блоки его действий
@@ -121,12 +123,14 @@ function RunDetail({ run }) {
         <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
           {active && <button onClick={act(() => api.devStop(run.id))}>Стоп</button>}
           <button onClick={act(() => api.devTerminal(run.id))}>Терминал</button>
+          <button className={showTime ? 'primary' : ''} onClick={() => setShowTime((v) => !v)}>Время → Tempo</button>
           {!isReview && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
           {!isReview && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
           {!isReview && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
           <span className="spacer" />
           <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview ? 'Убрать из списка' : 'Удалить worktree'}</button>
         </div>
+        {showTime && <ClaudeTimeBox issueKey={run.key} agentSeconds={Math.round((run.agentMs || 0) / 1000)} />}
         {(note || run.error) && <div className="err" style={{ margin: '8px 0 0' }}>{note || run.error}</div>}
       </div>
       <div className="chat" ref={logRef}>
@@ -157,6 +161,7 @@ function RunDetail({ run }) {
         <ApprovalAsks run={run} />
         {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…</div>}
       </div>
+      <LimitsBar context={run.context} />
       <div className="composer">
         <textarea placeholder={!run.sessionId ? 'Сессии ещё нет' : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка)'}
           value={msg} onChange={(e) => setMsg(e.target.value)}

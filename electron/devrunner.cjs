@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext } = require('./logic.cjs');
 const timelog = require('./timelog.cjs');
 
 // /mr-review спрашивает через AskUserQuestion, а в фоне спросить некого — передаём заранее данное разрешение.
@@ -508,6 +508,7 @@ class DevRunner extends EventEmitter {
     let stopped = false;
     let lastErr = '';
     r.reviewResults = [];
+    r.context = null;
     r.approvalAsks = [];
     r.findingAsks = [];
     const done = (mr, status, text) => {
@@ -602,8 +603,9 @@ class DevRunner extends EventEmitter {
       if (target.cleanup) { try { target.cleanup(); } catch { /* ignore */ } }
     }
     if (r.stopRequested) stopped = true;
-    // у параллельных ревью сессий несколько — продолжать «ту же сессию» нельзя
-    if (prepared.length > 1 || prepared.some((p) => p.target.cleanup)) { r.sessionId = null; r.cwd = null; }
+    // у параллельных ревью сессий несколько — продолжать «ту же сессию» нельзя;
+    // у одного MR сессию оставляем (даже если временный клон удалён — папку пересоздадим при продолжении)
+    if (prepared.length > 1) { r.sessionId = null; r.cwd = null; }
     await this.finish(r, stopped ? 'stopped' : failed ? 'failed' : 'done', lastErr);
   }
 
@@ -729,6 +731,9 @@ class DevRunner extends EventEmitter {
     for (const d of opts.addDirs || []) args.push('--add-dir', d);
     if (resume && r.sessionId) args.push('--resume', r.sessionId);
     const cwd = opts.cwd || r.cwd || r.dir;
+    // сессии Claude ищутся по пути папки: если временный клон ревью уже удалён, пустая папка с тем же путём позволит продолжить
+    if (resume && r.sessionId && cwd && !fs.existsSync(cwd)) { try { fs.mkdirSync(cwd, { recursive: true }); } catch { /* ignore */ } }
+    if (!resume && !opts.tag) r.context = null; // новая сессия — контекст с нуля
     r.cwd = cwd; // для продолжения сессии и терминала: сессии Claude привязаны к папке
     this.log(r, { kind: 'info', text: `Claude Code ${resume ? 'продолжает сессию' : 'стартует'} (${mode})` });
 
@@ -758,7 +763,12 @@ class DevRunner extends EventEmitter {
         while ((i = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, i);
           buf = buf.slice(i + 1);
-          try { clock.onEvent(JSON.parse(line)); } catch { /* не JSON */ }
+          try {
+            const ev = JSON.parse(line);
+            clock.onEvent(ev);
+            // заполнение контекста — одной сессии (у параллельного ревью их несколько: считаем первую)
+            if (!tag || !r.context?.tag || r.context.tag === tag) r.context = { ...updateContext(r.context, ev), tag, at: Date.now() };
+          } catch { /* не JSON */ }
           for (const e of parseStreamLine(line)) {
             if (e.kind === 'init') { r.sessionId = e.sessionId; if (opts.track) opts.track.sessionId = e.sessionId; }
             if (e.kind === 'result' && e.sessionId && opts.track) opts.track.sessionId = e.sessionId;

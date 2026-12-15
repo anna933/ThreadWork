@@ -300,6 +300,31 @@ function parseStreamLine(line) {
   return out;
 }
 
+/**
+ * Заполнение контекста сессии Claude по событиям stream-json.
+ * usage последнего ответа основного агента (не субагентов): input + cache read + cache creation + output.
+ * Окно — из result.modelUsage[].contextWindow, иначе 1M для моделей с «[1m]», иначе 200k.
+ */
+function updateContext(prev, ev) {
+  const c = { ...(prev || {}) };
+  if (ev && typeof ev === 'object') {
+    if (ev.type === 'system' && ev.subtype === 'init' && ev.model) {
+      c.model = ev.model;
+      if (!c.window) c.window = /\[1m\]/i.test(ev.model) ? 1000000 : 200000;
+    } else if (ev.type === 'assistant' && !ev.parent_tool_use_id && ev.message?.usage) {
+      const u = ev.message.usage;
+      const t = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+      if (t > 0) c.tokens = t;
+    } else if (ev.type === 'result' && ev.modelUsage && typeof ev.modelUsage === 'object') {
+      const w = Math.max(0, ...Object.values(ev.modelUsage).map((m) => m?.contextWindow || 0));
+      if (w > 0) c.window = w;
+    }
+  }
+  if (!c.window) c.window = 200000;
+  c.pct = c.tokens ? Math.min(100, Math.round((c.tokens / c.window) * 100)) : 0;
+  return c;
+}
+
 function describeTool(name, input = {}) {
   switch (name) {
     case 'Bash': return `$ ${input.command}`;
@@ -654,7 +679,7 @@ function matchClaudeAttribute(attrs) {
 module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
   pickInProgress,

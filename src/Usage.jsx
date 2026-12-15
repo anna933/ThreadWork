@@ -11,6 +11,32 @@ function Meter({ used, wide }) {
   );
 }
 
+const kTok = (n) => (n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : `${Math.round(n / 1000)}k`);
+
+/** Полоска над полем ввода чата: заполнение контекста этой сессии и лимиты Claude (сессия, неделя). */
+export function LimitsBar({ context }) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    api.usage(false).then(setData).catch(() => {});
+    return api.onUsage((r) => { if (r.ok) setData(r.data); });
+  }, []);
+  const limits = data?.limits || [];
+  const session = limits.find((l) => l.key === 'session');
+  const week = limits.find((l) => l.key === 'week');
+  const ctx = context?.tokens ? context : null;
+  return (
+    <div className="limitsbar">
+      <span className="usage-item" title={ctx ? `${ctx.tokens.toLocaleString('ru')} из ${ctx.window.toLocaleString('ru')} токенов${ctx.model ? ` · ${ctx.model}` : ''}` : 'Появится после первого ответа Claude в этой сессии'}>
+        <span className="faint">Контекст</span>{' '}
+        {ctx ? <><b className={tone(ctx.pct)}>{ctx.pct}%</b><Meter used={ctx.pct} /><span className="faint xs">{kTok(ctx.tokens)} / {kTok(ctx.window)}</span></> : <span className="faint">—</span>}
+      </span>
+      {session && <span className="usage-item" title={session.resets ? `сброс: ${session.resets}` : ''}><span className="faint">Сессия</span> <b className={tone(session.used)}>{session.used}%</b><Meter used={session.used} /></span>}
+      {week && <span className="usage-item" title={week.resets ? `сброс: ${week.resets}` : ''}><span className="faint">Неделя</span> <b className={tone(week.used)}>{week.used}%</b><Meter used={week.used} /></span>}
+      {ctx && ctx.pct >= 80 && <span className="xs warn">контекст почти заполнен — Claude скоро сожмёт историю; для нового этапа лучше новая сессия</span>}
+    </div>
+  );
+}
+
 /** Лимиты Claude в шапке: сессия и неделя; по клику — подробности. */
 export default function UsageWidget({ open, setOpen }) {
   const [state, setState] = useState({ loading: true });
