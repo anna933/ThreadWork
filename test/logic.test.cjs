@@ -553,3 +553,15 @@ test('myReview: approval kept by GitLab after new commits stays approved, with a
   assert.equal(r.commitsAfterApproval, true);
   assert.equal(r.needsAction, false);
 });
+
+test('reviewFixPrompt: conflict first, then review threads', () => {
+  const { reviewFixPrompt, threadsPrompt } = require('../electron/prompt.cjs');
+  const mr = { ref: 'hq!1', url: 'u', projectPath: 'hq/hq', iid: 1, source_branch: 'f', target_branch: 'hq' };
+  const p = reviewFixPrompt({ key: 'NHQ-1', host: 'h', me: 'anna', items: [{ mr, repo: { name: 'hq' }, threads: [{ id: 'x', authorName: 'Ivan', body: 'fix it' }], conflict: true }] });
+  assert.match(p, /сначала разреши конфликт/);
+  assert.match(p, /git merge origin\/hq/);
+  assert.ok(p.indexOf('git merge origin/hq') < p.indexOf('2. По каждому замечанию'));
+  const plain = reviewFixPrompt({ key: 'NHQ-1', host: 'h', me: 'anna', items: [{ mr, repo: { name: 'hq' }, threads: [{ id: 'x', authorName: 'Ivan', body: 'fix it' }] }] });
+  assert.doesNotMatch(plain, /git merge origin/);
+  assert.match(threadsPrompt({ key: 'NHQ-1', mr, repo: { name: 'hq' }, threads: [], host: 'h', me: 'anna', conflict: true }), /git merge origin\/hq/);
+});

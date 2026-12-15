@@ -70,9 +70,9 @@ function conflictPrompt({ key, mr, repo, summary }) {
   ].join('\n');
 }
 
-function threadsPrompt({ key, mr, repo, threads, host, me }) {
+function threadsPrompt({ key, mr, repo, threads, host, me, conflict }) {
   // те же правила, что у «Исправить замечания»: исправить, запушить, ответить в каждом треде (Duo и своё саморевью — резолвить)
-  if (host) return reviewFixPrompt({ key, items: [{ mr, repo, threads }], host, me });
+  if (host) return reviewFixPrompt({ key, items: [{ mr, repo, threads, conflict }], host, me });
   const L = [
     `К MR ${mr.ref} (${key}, ветка \`${mr.source_branch}\`) есть нерешённые замечания. Работай в подпапке \`${repo.name}/\`.`,
     '',
@@ -99,8 +99,10 @@ function threadsPrompt({ key, mr, repo, threads, host, me }) {
  * items: [{ mr, repo: { name, branch, base }, threads }]
  */
 function reviewFixPrompt({ key, items, host, me }) {
+  const conflicts = items.filter((it) => it.conflict);
   const L = [
     `По MR задачи ${key} ревьюеры оставили замечания, которые ждут ответа автора. Пройди по каждому: исправь, если оно по делу, и ответь в его треде в GitLab.`,
+    ...(conflicts.length ? [`Кроме того, ${conflicts.map((it) => it.mr.ref).join(', ')} конфликту${conflicts.length > 1 ? 'ют' : 'ет'} с целевой веткой — сначала разреши конфликт (шаг 1), потом замечания.`] : []),
     'Если в этой сессии ты уже разрабатывал(а) задачу — опирайся на то, что знаешь о ней.',
     '',
   ];
@@ -109,6 +111,7 @@ function reviewFixPrompt({ key, items, host, me }) {
     const enc = encodeURIComponent(it.mr.projectPath);
     // worktree может быть не подпапкой запуска (ветка уже была открыта в другом месте) — даём полный путь
     L.push(`## Подпапка \`${it.repo.name}/\`${it.repo.worktree ? ` (полный путь \`${String(it.repo.worktree).replace(/\\/g, '/')}\`)` : ''} — MR ${it.mr.ref} (${it.mr.url})`);
+    if (it.conflict) L.push(`**Конфликт:** ветка \`${it.mr.source_branch}\` конфликтует с \`${it.mr.target_branch}\`.`);
     L.push(`Ветка \`${it.mr.source_branch}\` → \`${it.mr.target_branch}\`. API треда: \`projects/${enc}/merge_requests/${it.mr.iid}/discussions/<discussion_id>/notes\``);
     for (const t of it.threads) {
       n++;
@@ -121,6 +124,9 @@ function reviewFixPrompt({ key, items, host, me }) {
   }
   L.push('## Как работать');
   L.push('1. В каждой подпапке сначала `git pull --ff-only`, чтобы быть на последнем коммите ветки MR.');
+  for (const it of conflicts) {
+    L.push(`   Конфликт в \`${it.repo.name}/\`: \`git fetch origin\` и \`git merge origin/${it.mr.target_branch}\` (именно merge, не rebase — чтобы не нужен был force-push); разреши конфликты, сохранив смысл обеих сторон; собери проект и прогони тесты; закоммить merge-коммит. Если сторону нельзя выбрать без человека — выбери самый безопасный вариант и опиши в отчёте.`);
+  }
   L.push('2. По каждому замечанию: если оно по делу — исправь; если не согласен(на) или оно уже исправлено — код не меняй.');
   L.push('   Если замечание непонятно или требует решения человека — не угадывай: в этот тред не отвечай, а задай вопрос (правило ниже).');
   L.push('3. Обнови тесты, если поведение меняется. Собери проект и прогони тесты, добейся зелёного.');
@@ -133,7 +139,7 @@ function reviewFixPrompt({ key, items, host, me }) {
   L.push('   Не пиши в треды, по которым есть вопрос к человеку.');
   L.push('6. Не меняй статусы задач в Jira и ничего не делай вне указанных подпапок.');
   L.push('', '## В конце');
-  L.push('Отчёт по-русски по пунктам: номер замечания → исправлено (коммит) / не исправлено (почему) / вопрос. Отдельно: что запушено и результат тестов.');
+  L.push(`Отчёт по-русски по пунктам: ${conflicts.length ? 'какие файлы конфликтовали и как разрешено; ' : ''}номер замечания → исправлено (коммит) / не исправлено (почему) / вопрос. Отдельно: что запушено и результат тестов.`);
   L.push(QUESTION_RULE);
   return L.join('\n');
 }

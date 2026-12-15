@@ -282,7 +282,7 @@ function registerIpc() {
   handle('dev:log', (id) => runner.fullLog(id));
   handle('dev:startTask', (key, lines, repos, summary) => runner.startTask(key, lines, repos, summary));
   handle('dev:conflict', (mr) => runner.resolveConflict(mr));
-  handle('dev:threads', (mr, threads) => runner.fixThreads(mr, threads));
+  handle('dev:threads', (mr, threads, conflict) => runner.fixThreads(mr, threads, conflict));
   handle('dev:review', (key, summary, mrs, model, self, effort) => runner.startReview(key, summary, mrs, model, self, effort));
   handle('dev:fixReview', (key, summary, items) => runner.fixReview(key, summary, items));
   handle('dev:decideFindings', (id, ref, indices) => { const res = runner.decideFindings(id, ref, indices); updateBadge(); return res; });

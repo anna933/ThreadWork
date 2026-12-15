@@ -154,7 +154,7 @@ function Card({ i, sel, runs, mentions, onOpen, onStart, go }) {
       {(conflictMrs.length > 0 || canStart || hasFindings) && (
         <div className="cardacts">
           {hasFindings && <FixReviewButton i={i} runs={runs} go={go} />}
-          {conflictMrs.slice(0, 1).map((m) => (
+          {!hasFindings && conflictMrs.slice(0, 1).map((m) => (
             <button key={m.id} className="small" onClick={(e) => { e.stopPropagation(); resolveConflict(m, i, go); }}>Разрешить конфликт</button>
           ))}
           {canStart && !conflictMrs.length && <button className="small" onClick={(e) => { e.stopPropagation(); onStart(); }}>▶ В разработку</button>}
@@ -384,11 +384,11 @@ export function MrBox({ m, i, go, showBots = true, showHumans = true }) {
   useEffect(() => { setPicked(new Set([...self, ...(a?.botOpen || [])].map((t) => t.id))); }, [m.id, m.updatedAt]);
   const conflict = m.blockers.some((b) => b.code === 'conflict');
 
-  async function giveToClaude() {
+  async function giveToClaude(withConflict = false) {
     // замечания Duo помечаем: на них агент отвечает и резолвит тред
     const list = threads.filter((t) => picked.has(t.id)).map((t) => (a.botOpen.includes(t) ? { ...t, bot: true } : t));
     if (!list.length) return alert('Отметьте замечания для Claude');
-    try { const r = await api.devThreads(mrForRunner(m, i.key, i.summary), list); go('dev', { id: r.id }); } catch (e) { alert(e.message); }
+    try { const r = await api.devThreads(mrForRunner(m, i.key, i.summary), list, withConflict); go('dev', { id: r.id }); } catch (e) { alert(e.message); }
   }
 
   return (
@@ -430,8 +430,12 @@ export function MrBox({ m, i, go, showBots = true, showHumans = true }) {
       )}
       {m.state === 'opened' && (m.mine) && (
         <div className="cardacts">
-          {conflict && <button className="small" onClick={() => resolveConflict(m, i, go)}>Разрешить конфликт</button>}
-          {threads.length > 0 && <button className="small" onClick={giveToClaude}>Отдать Claude ({picked.size})</button>}
+          {conflict && threads.length > 0
+            ? <button className="small" onClick={() => giveToClaude(true)} title="Claude сначала разрешит конфликт merge целевой ветки, потом исправит отмеченные замечания">Исправить замечания ({picked.size}) и конфликт</button>
+            : <>
+              {conflict && <button className="small" onClick={() => resolveConflict(m, i, go)}>Разрешить конфликт</button>}
+              {threads.length > 0 && <button className="small" onClick={() => giveToClaude()}>Отдать Claude ({picked.size})</button>}
+            </>}
         </div>
       )}
     </div>

@@ -303,22 +303,29 @@ export function reviewerThreads(i) {
  * исправляет, пушит ветку MR и отвечает в тредах GitLab.
  */
 export function FixReviewButton({ i, runs = [], go }) {
-  const items = reviewerThreads(i);
-  if (!i.assignedToMe || !items.length) return null;
-  const n = items.reduce((s, x) => s + x.threads.length, 0);
+  const withThreads = reviewerThreads(i);
+  if (!i.assignedToMe || !withThreads.length) return null;
+  const n = withThreads.reduce((s, x) => s + x.threads.length, 0);
+  // есть и замечания, и конфликт — одна кнопка: агент сначала разрешает конфликт, потом исправляет замечания
+  const conflictOf = (m) => m.mine && m.state === 'opened' && m.blockers?.some((b) => b.code === 'conflict');
+  const items = [
+    ...withThreads.map((x) => ({ ...x, conflict: conflictOf(x.m) })),
+    ...i.mrs.filter((m) => conflictOf(m) && !withThreads.some((x) => x.m.id === m.id)).map((m) => ({ m, threads: [], conflict: true })),
+  ];
+  const conflicts = items.filter((x) => x.conflict);
   const busy = runs.some((r) => r.line !== 'review' && ['queued', 'preparing', 'running'].includes(r.status));
   async function start(e) {
     e.stopPropagation();
     try {
-      const res = await api.devFixReview(i.key, i.summary, items.map(({ m, threads }) => ({ mr: mrForRunner(m, i.key, i.summary), threads })));
+      const res = await api.devFixReview(i.key, i.summary, items.map(({ m, threads, conflict }) => ({ mr: mrForRunner(m, i.key, i.summary), threads, conflict })));
       go('dev', { id: res[0]?.id });
     } catch (err) { alert(err.message); }
   }
   return (
     <button className="small" disabled={busy}
-      title={`Claude в сессии разработки задачи исправит замечания (${items.map(({ m, threads }) => `${m.ref}: ${threads.length}`).join(', ')}), запушит ветки MR и ответит в каждом треде GitLab. Треды не резолвит. Непонятное — спросит.`}
+      title={`Claude в сессии разработки задачи ${conflicts.length ? `сначала разрешит конфликт (${conflicts.map((x) => x.m.ref).join(', ')}) merge целевой ветки, потом ` : ''}исправит замечания (${withThreads.map(({ m, threads }) => `${m.ref}: ${threads.length}`).join(', ')}), запушит ветки MR и ответит в каждом треде GitLab. Треды ревьюеров не резолвит. Непонятное — спросит.`}
       onClick={start}>
-      {busy ? 'Claude работает…' : `🛠 Исправить замечания (${n})`}
+      {busy ? 'Claude работает…' : `🛠 Исправить замечания (${n})${conflicts.length ? ' и конфликт' : ''}`}
     </button>
   );
 }

@@ -228,11 +228,11 @@ class DevRunner extends EventEmitter {
   }
 
   /** Исправить замечания по MR. threads — выбранные треды (обычно от Duo). */
-  fixThreads(mr, threads) {
+  fixThreads(mr, threads, conflict = false) {
     const { repo } = this.repoForMr(mr);
     const line = lineForTarget(repo, mr.target_branch);
-    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name },
-      `Исправить ${threads.length} замечани${threads.length === 1 ? 'е' : 'й'} в ${mr.ref}`);
+    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name, conflict: !!conflict },
+      `Исправить ${threads.length} замечани${threads.length === 1 ? 'е' : 'й'}${conflict ? ` и конфликт с ${mr.target_branch}` : ''} в ${mr.ref}`);
   }
 
   /** Ревью всех MR задачи командой /mr-review с публикацией замечаний. mrs: [{ key, ref, url, projectPath, ... }] */
@@ -433,8 +433,9 @@ class DevRunner extends EventEmitter {
     return [...byLine.entries()].map(([line, list]) => {
       const n = list.reduce((s, x) => s + x.threads.length, 0);
       const r = this.ensureRun(key, line, summary);
+      const cf = list.filter((x) => x.conflict).map((x) => x.mr.ref);
       const res = this.enqueue(r, { kind: 'reviewfix', items: list },
-        `Исправь замечания ревьюеров (${n}) в ${list.map((x) => x.mr.ref).join(', ')} и ответь в тредах GitLab`);
+        `Исправь замечания ревьюеров (${n})${cf.length ? ` и конфликт (${cf.join(', ')})` : ''} в ${list.map((x) => x.mr.ref).join(', ')} и ответь в тредах GitLab`);
       if (skipped.length) this.log(r, { kind: 'error', text: `Пропущено: ${skipped.join('; ')}` });
       return res;
     });
@@ -556,7 +557,7 @@ class DevRunner extends EventEmitter {
       const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr' });
       prompt = job.kind === 'conflict'
         ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws, summary: r.summary })
-        : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => '') });
+        : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, conflict: job.conflict, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => '') });
     } else if (job.kind === 'review') {
       await this.executeReview(r, job, settings.dev);
       return;
