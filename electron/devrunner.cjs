@@ -7,7 +7,12 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, effortFor, lastEffort } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, effortFor, lastEffort, safeFileName, withAttachments } = require('./logic.cjs');
+
+// вложения из чата: не больше 10 файлов по 25 МБ за сообщение
+const MAX_ATTACH_COUNT = 10;
+const MAX_ATTACH_BYTES = 25 * 1024 * 1024;
+const attachDir = (r) => path.join(app.getPath('userData'), 'attachments', String(r.id).replace(/[^\w.-]/g, '_'));
 
 /** ~/.claude/settings.json — чтобы показать усилие (effort), которое Claude Code возьмёт по умолчанию. */
 function ccSettings() {
@@ -495,11 +500,31 @@ class DevRunner extends EventEmitter {
   }
 
   /** Продолжить ту же сессию Claude с сообщением. */
-  continue(id, message) {
+  /**
+   * Сообщение в сессию запуска. files — вложения из чата [{ name, data: Uint8Array }]: сохраняем в
+   * %APPDATA%\ThreadWork\attachments\<запуск>\, агенту даём пути и доступ к папке (--add-dir).
+   */
+  continue(id, message, files = []) {
     const r = this.runs.get(id);
     if (!r) throw new Error('Запуск не найден');
     if (!r.sessionId) throw new Error('Нет сессии для продолжения — запустите разработку заново');
-    return this.enqueue(r, { kind: 'message', message }, message);
+    const list = (files || []).filter((x) => x && x.data);
+    if (!list.length) return this.enqueue(r, { kind: 'message', message }, message);
+    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${r.key} (${r.line}) агент уже занят — дождитесь окончания или остановите`);
+    if (list.length > MAX_ATTACH_COUNT) throw new Error(`Не больше ${MAX_ATTACH_COUNT} файлов за раз`);
+    const big = list.find((x) => x.data.byteLength > MAX_ATTACH_BYTES);
+    if (big) throw new Error(`Файл ${big.name} больше ${MAX_ATTACH_BYTES / 1024 / 1024} МБ`);
+    const dir = attachDir(r);
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+    const names = list.map((x) => safeFileName(x.name, 'file'));
+    const saved = list.map((x, i) => {
+      const p = path.join(dir, `${stamp}-${i + 1}-${names[i]}`);
+      fs.writeFileSync(p, Buffer.from(x.data));
+      return p;
+    });
+    const note = [String(message || '').trim(), ...names.map((n) => `📎 ${n}`)].filter(Boolean).join('\n');
+    return this.enqueue(r, { kind: 'message', message: withAttachments(message, saved), addDirs: [dir] }, note);
   }
 
   repoForMr(mr) {
@@ -614,7 +639,8 @@ class DevRunner extends EventEmitter {
     }
     // конфликт — новая короткая сессия на своей модели (по умолчанию Sonnet, усилие medium):
     // продолжение сессии разработки тянуло бы весь её контекст на Opus и стоило в разы дороже
-    let spawnOpts = {};
+    // вложения из чата лежат вне рабочей папки — открываем агенту доступ к ним
+    let spawnOpts = job.addDirs?.length ? { addDirs: job.addDirs } : {};
     let devSession = null;
     if (job.kind === 'conflict') {
       const d = settings.dev;
@@ -1109,6 +1135,8 @@ class DevRunner extends EventEmitter {
     if (r.dir && path.resolve(r.dir).startsWith(root + path.sep)) {
       try { fs.rmdirSync(r.dir); } catch { /* в папке остались файлы — не трогаем */ }
     }
+    // вложения из чата этого запуска — наша служебная папка, удаляем вместе с запуском
+    try { fs.rmSync(attachDir(r), { recursive: true, force: true }); } catch { /* не критично */ }
     this.runs.delete(id);
     store.setState('runs', this.list());
     this.emit('removed', id);

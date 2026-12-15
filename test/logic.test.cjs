@@ -612,3 +612,21 @@ test('промпты дают полный путь worktree, если он из
   const th = P.threadsPrompt({ key: 'NHQ-1', mr: { ref: 'hq!1', source_branch: 'b' }, repo: { name: 'hq', worktree: 'D:/x/hq' }, threads: [] });
   assert.match(th, /worktree `D:\/x\/hq`/);
 });
+
+test('safeFileName: без путей, запрещённых символов и зарезервированных имён Windows', () => {
+  assert.equal(L.safeFileName('C:\\Users\\x\\shot:1?.png'), 'shot_1_.png');
+  assert.equal(L.safeFileName('../../etc/passwd'), 'passwd');
+  assert.equal(L.safeFileName('con.txt'), '_con.txt');
+  assert.equal(L.safeFileName('  ...  ', 'file'), 'file');
+  const long = L.safeFileName('a'.repeat(300) + '.log');
+  assert.equal(long.length, 120);
+  assert.ok(long.endsWith('.log'));
+});
+
+test('withAttachments: пути файлов добавляются к сообщению, без файлов — текст как есть', () => {
+  assert.equal(L.withAttachments('  привет ', []), 'привет');
+  const m = L.withAttachments('Вот ошибка', ['C:\\a\\1-shot.png', 'C:\\a\\2-log.txt']);
+  assert.ok(m.startsWith('Вот ошибка\n'));
+  assert.ok(m.includes('- C:\\a\\1-shot.png') && m.includes('- C:\\a\\2-log.txt'));
+  assert.ok(L.withAttachments('', ['x']).startsWith('Посмотри приложенные файлы.'));
+});
