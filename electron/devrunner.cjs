@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, effortFor, lastEffort } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, effortFor, lastEffort } = require('./logic.cjs');
 
 /** ~/.claude/settings.json — чтобы показать усилие (effort), которое Claude Code возьмёт по умолчанию. */
 function ccSettings() {
@@ -25,7 +25,7 @@ const REVIEW_SYSTEM_PROMPT = [
   'Other reviews may run in parallel in this same clone: if a git command fails because a .lock file exists or another git process is running, wait a few seconds and retry the same command, up to 3 times.',
   'Finish with a short report in Russian: how many findings by severity were posted, the verdict, and the MR link.',
 ].join(' ');
-// worktree ревью никогда не удаляем (просьба пользователя: удаляет сама) — и у своих MR, и у чужих
+// worktree ревью никогда не удаляем (просьба пользователя: удаляет вручную) — и у своих MR, и у чужих
 const REVIEW_SELF_SYSTEM_PROMPT = REVIEW_SYSTEM_PROMPT;
 // Сборка и тесты .NET Framework из skill threadwork-develop (MSBuild, vstest) — добавляются к разрешённым командам разработки
 // Чтение Jira/Confluence через коннекторы claude.ai: в режиме -p инструмент вне --allowedTools отклоняется,
@@ -755,7 +755,7 @@ class DevRunner extends EventEmitter {
     const ask = r.findingAsks.find((a) => a.ref === job.ref);
     const list = job.indices.map((i) => `#${i + 1} [${ask.findings[i].severity}] ${ask.findings[i].title}`).join('; ');
     const message = job.indices.length
-      ? `Решение человека по новым замечаниям: опубликуй ТОЛЬКО эти — ${list} — ровно с теми текстами и привязкой к строкам, что ты подготовил(а) (шаги 10–11). Остальные новые замечания не публикуй. Затем шаг 12: Summary с учётом опубликованного, перезапуск merge gate; worktree ревью НЕ удаляй. Коротко отчитайся по-русски.`
+      ? `Решение человека по новым замечаниям: опубликуй ТОЛЬКО эти — ${list} — ровно с теми текстами и привязкой к строкам, что подготовлены на шагах 10–11. Остальные новые замечания не публикуй. Затем шаг 12: Summary с учётом опубликованного, перезапуск merge gate; worktree ревью НЕ удаляй. Коротко отчитайся по-русски.`
       : 'Решение человека: новые замечания НЕ публикуй ни одного. Выполни шаг 12: Summary (новых замечаний к публикации нет), перезапуск merge gate; worktree ревью НЕ удаляй. Коротко отчитайся по-русски.';
     r.sessionId = ask.sessionId;
     const out = await this.spawnClaude(r, message, dev, true, {
@@ -899,8 +899,8 @@ class DevRunner extends EventEmitter {
     // усилие: явное (ревью) → из настроек разработки → по умолчанию Claude Code (~/.claude/settings.json)
     const effort = opts.effort ?? (r.effort || dev.effort || '');
     if (effort) args.push('--effort', effort);
-    // как агенту обращаться к разработчику (род из Настройки → Оформление)
-    const sys = [opts.appendSystemPrompt, genderNote(store.getSettings().ui?.gender)].filter(Boolean).join(' ');
+    // к разработчику агент обращается всегда нейтрально, без рода
+    const sys = [opts.appendSystemPrompt, NEUTRAL_NOTE].filter(Boolean).join(' ');
     if (sys) args.push('--append-system-prompt', sys);
     const cwd = opts.cwd || r.cwd || r.dir;
     // worktree вне рабочей папки (внутри клона или ветка уже была открыта в другом месте) — открываем агенту доступ

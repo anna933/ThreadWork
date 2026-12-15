@@ -56,7 +56,6 @@ export default function Settings({ initial, onSaved, onUi }) {
   }
   const pickTheme = (theme) => pickUi({ theme });
   const theme = s.ui?.theme || 'system';
-  const gender = s.ui?.gender || '';
 
   return (
     <div className="scroll">
@@ -69,19 +68,6 @@ export default function Settings({ initial, onSaved, onUi }) {
               {[['system', 'Как в Windows'], ['light', '☀ Светлая'], ['dark', '☾ Тёмная']].map(([v, t]) => (
                 <button key={v} className={theme === v ? 'on' : ''} onClick={() => pickTheme(v)}>{t}</button>
               ))}
-            </span>
-            <span>Род в сообщениях</span>
-            <span>
-              <span className="seg" style={{ justifySelf: 'start' }}>
-                {[['f', 'Женский'], ['m', 'Мужской'], ['', 'Нейтрально']].map(([v, t]) => (
-                  <button key={v || 'n'} className={gender === v ? 'on' : ''} onClick={() => pickUi({ gender: v })}>{t}</button>
-                ))}
-              </span>
-              <div className="xs muted" style={{ marginTop: 4 }}>
-                {gender === 'f' ? 'Например: «не смотрела», «я апрувнула»; Claude пишет тебе «ты сделала», «Кратко» в дейлике — «сделала».'
-                  : gender === 'm' ? 'Например: «не смотрел», «я апрувнул»; Claude пишет тебе «ты сделал», «Кратко» в дейлике — «сделал».'
-                    : 'Нейтрально: «не просмотрено», «мой апрув стоит»; «Кратко» в дейлике — безлично.'}
-              </div>
             </span>
           </div>
         </fieldset>

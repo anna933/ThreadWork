@@ -48,7 +48,7 @@ async function collect(from, to, runner) {
     if (!tasks.has(key)) tasks.set(key, { key, summary: '', status: '', statusChanges: [], commits: [], worklogs: [], opened: [], merged: [], agent: [], selfFindings: 0, selfReviewed: [] });
     return tasks.get(key);
   };
-  const reviews = new Map(); // MR других, где я что-то делала
+  const reviews = new Map(); // MR других, где у меня есть действия
   const merged = [];
   const statusChanges = [];
 
@@ -185,7 +185,6 @@ async function collect(from, to, runner) {
 /** Markdown отчёта. */
 function render(facts, tz) {
   const out = [];
-  const gender = store.getSettings().ui?.gender || '';
   const link = (key) => key;
   out.push(`# Дейлик · ${fmt(facts.to, tz).split(' ').slice(0, 2).join(' ')}`);
   out.push(`_Период: ${fmt(facts.from, tz)} — ${fmt(facts.to, tz)} (${tzName(facts.to, tz)})_`);
@@ -228,7 +227,7 @@ function render(facts, tz) {
         m.approved && 'апрув',
         m.findings && `${m.findings} ${plural(m.findings, 'замечание', 'замечания', 'замечаний')} mr-review`,
         m.comments && `${m.comments} ${plural(m.comments, 'комментарий', 'комментария', 'комментариев')}`,
-        m.mergedByMe && L.byGender(gender, 'смержила', 'смержил', 'смержено мной'),
+        m.mergedByMe && 'смержено мной',
       ].filter(Boolean);
       return `${m.ref}${parts.length ? ` — ${parts.join(', ')}` : ''}`;
     }).join('; ');
@@ -238,7 +237,7 @@ function render(facts, tz) {
   out.push('');
   out.push('## Смержено');
   if (!facts.merged.length) out.push('- ничего');
-  for (const m of facts.merged) out.push(`- ${m.ref} ${m.title} → ${m.target}${m.byMe ? ` (${L.byGender(gender, 'смержила я', 'смержил я', 'смержено мной')}, автор ${m.author})` : ''}`);
+  for (const m of facts.merged) out.push(`- ${m.ref} ${m.title} → ${m.target}${m.byMe ? ` (смержено мной, автор ${m.author})` : ''}`);
   out.push('');
   out.push('## Смена статусов');
   if (!facts.statusChanges.length) out.push('- не было');
@@ -256,10 +255,7 @@ function render(facts, tz) {
 }
 
 async function shortVersion(markdown) {
-  const gender = store.getSettings().ui?.gender || '';
-  const voice = gender === 'f' ? 'от первого лица в женском роде («сделала», «отправила на ревью»)'
-    : gender === 'm' ? 'от первого лица в мужском роде («сделал», «отправил на ревью»)'
-      : 'безлично, без глаголов прошедшего времени с родом («готово», «отправлено на ревью»)';
+  const voice = 'безлично, без глаголов прошедшего времени с родом («готово», «отправлено на ревью»)';
   const prompt = [
     'Ниже — факты о работе разработчика за период до утреннего дейлика. Напиши «Кратко» для устного дейлика по-русски:',
     `3–6 пунктов, каждый одной строкой, ${voice}, с номерами задач: что сделано, что ушло на ревью / смержено / сменило статус, кому сделано ревью, что сейчас в работе.`,

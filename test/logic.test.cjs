@@ -280,14 +280,11 @@ test('parseUsage: формат Claude Code 2.1.347 (время сессии ме
   assert.match(u.details, /Last 24h/);
 });
 
-test('byGender и genderNote', () => {
-  assert.equal(L.byGender('f', 'смержила', 'смержил', 'смержено'), 'смержила');
-  assert.equal(L.byGender('m', 'смержила', 'смержил', 'смержено'), 'смержил');
-  assert.equal(L.byGender('', 'смержила', 'смержил', 'смержено'), 'смержено');
-  assert.match(L.genderNote('f'), /feminine/);
-  assert.match(L.genderNote('m'), /masculine/);
-  assert.equal(L.genderNote(''), '');
-  assert.ok(!/%/.test(L.genderNote('f') + L.genderNote('m'))); // идёт через cmd.exe
+test('NEUTRAL_NOTE: обращение к разработчику без рода', () => {
+  assert.match(L.NEUTRAL_NOTE, /gender-neutral/);
+  assert.ok(!/%|\n|"/.test(L.NEUTRAL_NOTE)); // одной строкой через cmd.exe
+  assert.equal(L.byGender, undefined);
+  assert.equal(L.genderNote, undefined);
 });
 
 test('parsePlan: волны, конфликты, пропущенные задачи', () => {

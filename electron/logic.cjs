@@ -54,7 +54,7 @@ const userNotes = (d) => (d.notes || []).filter((n) => !n.system);
 /**
  * Замечания к МОЕМУ MR (я автор).
  * todo — нерешённые треды людей, где последнее слово не моё (надо ответить или исправить);
- * waiting — нерешённые, где я ответила последней; general — общие заметки людей без моего ответа;
+ * waiting — нерешённые, где мой ответ последний; general — общие заметки людей без моего ответа;
  * botOpen — открытые треды ботов (Duo).
  */
 function authorThreads({ discussions, approvedBy = [], lastCommitAt, me, bots = [] }) {
@@ -685,7 +685,7 @@ function dailyWindow(nowTs, { tz = 'America/New_York', time = '07:00', weekdaysO
   };
 }
 
-/** Мои нерешённые треды в MR (я начала тред, он resolvable и не решён) — для повторного раунда ревью. */
+/** Мои нерешённые треды в MR (тред мой, он resolvable и не решён) — для повторного раунда ревью. */
 function myOpenThreads(discussions, me) {
   const out = [];
   for (const d of discussions || []) {
@@ -818,17 +818,8 @@ function pickInProgress(list) {
     || null;
 }
 
-/** Слово в роде разработчика: gender 'f' | 'm' | '' (нейтрально). */
-function byGender(gender, f, m, n) {
-  return gender === 'f' ? f : gender === 'm' ? m : (n ?? m);
-}
-
-/** Для агента: как обращаться к разработчику (одной строкой, без %: идёт через cmd.exe). */
-function genderNote(gender) {
-  if (gender === 'f') return 'The developer you are working with is a woman: when you write to her in Russian, use feminine forms (ты сделала, ты права, проверь сама).';
-  if (gender === 'm') return 'The developer you are working with is a man: when you write to him in Russian, use masculine forms (ты сделал, ты прав, проверь сам).';
-  return '';
-}
+/** Для агента: обращаться к разработчику без рода (одной строкой, без %: идёт через cmd.exe). */
+const NEUTRAL_NOTE = 'When you write to the developer in Russian, use gender-neutral wording: never guess their gender, avoid gendered past-tense verbs and adjectives about them (write «изменения готовы», «проверь, пожалуйста», «нужно проверить» instead of «ты сделал(а)», «ты прав(а)», «сам(а)»).';
 
 /** Аргумент для cmd.exe (shell: true на Windows). */
 function quoteCmdArg(a) {
@@ -939,6 +930,6 @@ module.exports = {
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
-  zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
+  zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress,
 };

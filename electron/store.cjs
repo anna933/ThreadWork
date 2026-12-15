@@ -42,8 +42,8 @@ const DEFAULTS = {
     extraInstructions: '',
   },
   pollMinutes: 3,
-  // Оформление: theme — system | light | dark; gender — f | m | '' (нейтрально): род в сообщениях о разработчике
-  ui: { theme: 'system', gender: '' },
+  // Оформление: theme — system | light | dark. Тексты о разработчике всегда нейтральные, без рода.
+  ui: { theme: 'system' },
 };
 
 function dir() { return app.getPath('userData'); }
