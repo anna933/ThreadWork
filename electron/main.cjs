@@ -265,6 +265,8 @@ function registerIpc() {
     return ask;
   });
   handle('dev:continue', (id, msg) => runner.continue(id, msg));
+  handle('cc:sessions', () => require('./ccsessions.cjs').list(new Set(runner.list().map((r) => r.sessionId).filter(Boolean))));
+  handle('cc:attach', (sessionId, key, title) => runner.attachSession(sessionId, key, title));
   handle('dev:stop', (id) => runner.stop(id));
   handle('dev:diff', (id) => runner.diff(id));
   handle('dev:terminal', (id) => runner.openTerminal(id));
@@ -283,7 +285,7 @@ function registerIpc() {
   });
   handle('dev:remove', async (id) => {
     const r = runner.get(id);
-    if (r?.line === 'review') { await runner.remove(id); return true; } // у ревью нет своих worktree
+    if (r?.line === 'review' || r?.imported) { await runner.remove(id); return true; } // у ревью и подключённых сессий нет своих worktree
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['Удалить', 'Отмена'], defaultId: 1, cancelId: 1,
       title: 'Удалить рабочую папку', message: `Удалить worktree для ${r?.key} (${r?.line})?`,

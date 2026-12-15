@@ -325,6 +325,86 @@ function updateContext(prev, ev) {
   return c;
 }
 
+/** Текст сообщения Claude Code без служебных вставок (<system-reminder>, команды, вывод команд). */
+function cleanPromptText(content) {
+  const raw = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text || '').join('\n') : '';
+  return raw.replace(/<(system-reminder|command-[a-z-]+|local-command-[a-z-]+|ide_[a-z_]+|desktop-app-activity)[^>]*>[\s\S]*?<\/\1>/g, '').trim();
+}
+
+/**
+ * Сводка файла сессии Claude Code (~/.claude/projects/<папка>/<id>.jsonl) по его тексту:
+ * id, папка, ветка, название (custom-title / ai-title / summary), первое сообщение человека.
+ */
+function sessionMeta(text) {
+  const m = { sessionId: '', cwd: '', gitBranch: '', title: '', firstPrompt: '', userTurns: 0 };
+  const lines = String(text || '').split('\n');
+  for (const line of lines) {
+    if (!line || line.length > 200000) continue;
+    if (line.includes('"custom-title"') || line.includes('"ai-title"') || line.includes('"type":"summary"')) {
+      try {
+        const ev = JSON.parse(line);
+        const t = ev.customTitle || ev.aiTitle || ev.title || (ev.type === 'summary' ? ev.summary : '');
+        // своё название (custom-title) важнее автоматического
+        if (t && (ev.type === 'custom-title' || !m.customTitle)) { m.title = String(t); if (ev.type === 'custom-title') m.customTitle = true; }
+      } catch { /* ignore */ }
+      continue;
+    }
+    if (!line.includes('"type":"user"')) continue;
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (ev.type !== 'user' || ev.isSidechain) continue;
+    if (!m.sessionId && ev.sessionId) m.sessionId = ev.sessionId;
+    if (!m.cwd && ev.cwd) m.cwd = ev.cwd;
+    if (ev.gitBranch) m.gitBranch = ev.gitBranch;
+    const t = cleanPromptText(ev.message?.content);
+    if (t) { m.userTurns++; if (!m.firstPrompt) m.firstPrompt = t.slice(0, 300); }
+  }
+  delete m.customTitle;
+  return m;
+}
+
+/** Ключ задачи Jira (проекты из настроек) в названии, ветке, папке или первом сообщении сессии. */
+function sessionIssueKey(meta, jiraProjects) {
+  const keys = (jiraProjects || []).filter(Boolean).map((k) => k.replace(/[^A-Za-z0-9]/g, ''));
+  if (!keys.length) return '';
+  const re = new RegExp(`\\b(${keys.join('|')})-(\\d+)\\b`, 'i');
+  for (const s of [meta.title, meta.gitBranch, meta.cwd, meta.firstPrompt]) {
+    const x = re.exec(String(s || ''));
+    if (x) return `${x[1].toUpperCase()}-${x[2]}`;
+  }
+  return '';
+}
+
+/** Путь внутри одной из папок (без учёта регистра на Windows). */
+function isUnder(p, roots) {
+  const norm = (s) => String(s || '').replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+  const x = norm(p);
+  return x !== '' && (roots || []).some((r) => { const n = norm(r); return n && (x === n || x.startsWith(n + '/')); });
+}
+
+/** История сессии Claude Code → записи лога ThreadWork (мои сообщения, ответы и действия Claude), последние max. */
+function sessionToLog(text, max = 400) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    if (!line || !(line.includes('"type":"user"') || line.includes('"type":"assistant"'))) continue;
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (ev.isSidechain) continue;
+    const t = Date.parse(ev.timestamp) || 0;
+    if (ev.type === 'user') {
+      const s = cleanPromptText(ev.message?.content);
+      if (s) out.push({ t, kind: 'user', text: s });
+    } else if (ev.type === 'assistant') {
+      for (const c of ev.message?.content || []) {
+        if (c.type === 'text' && c.text?.trim()) out.push({ t, kind: 'text', text: c.text });
+        else if (c.type === 'tool_use') out.push({ t, kind: 'tool', text: describeTool(c.name, c.input) });
+      }
+    }
+  }
+  return out.slice(-max);
+}
+
 function describeTool(name, input = {}) {
   switch (name) {
     case 'Bash': return `$ ${input.command}`;
@@ -679,7 +759,7 @@ function matchClaudeAttribute(attrs) {
 module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
   pickInProgress,

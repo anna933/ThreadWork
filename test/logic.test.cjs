@@ -407,3 +407,28 @@ test('updateContext: заполнение контекста по usage осно
   assert.equal(c.pct, 10);
   assert.equal(L.updateContext(null, { type: 'system', subtype: 'init', model: 'opus[1m]' }).window, 1000000);
 });
+
+test('sessionMeta / sessionIssueKey / sessionToLog: файл сессии Claude Code', () => {
+  const text = [
+    JSON.stringify({ type: 'queue-operation' }),
+    JSON.stringify({ type: 'user', isSidechain: false, sessionId: 's1', cwd: 'D:\\source\\repos\\SalesCentral\\master\\.claude\\worktrees\\nhq-7001-hq', gitBranch: 'claude/nhq-7001-hq', timestamp: '2026-12-09T17:16:22Z', message: { content: '<system-reminder>служебное</system-reminder>' } }),
+    JSON.stringify({ type: 'user', sessionId: 's1', cwd: 'x', timestamp: '2026-12-09T17:16:23Z', message: { content: [{ type: 'text', text: 'Сделай OFAC скан' }] } }),
+    JSON.stringify({ type: 'assistant', timestamp: '2026-12-09T17:16:30Z', message: { content: [{ type: 'text', text: 'Смотрю код' }, { type: 'tool_use', name: 'Bash', input: { command: 'git status' } }] } }),
+    JSON.stringify({ type: 'user', timestamp: '2026-12-09T17:16:31Z', message: { content: [{ type: 'tool_result', content: 'ok' }] } }),
+    JSON.stringify({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'субагент' }] } }),
+    JSON.stringify({ type: 'custom-title', customTitle: 'NHQ-7001 OFAC' }),
+  ].join('\n');
+  const m = L.sessionMeta(text);
+  assert.equal(m.sessionId, 's1');
+  assert.equal(m.cwd, 'D:\\source\\repos\\SalesCentral\\master\\.claude\\worktrees\\nhq-7001-hq');
+  assert.equal(m.title, 'NHQ-7001 OFAC');
+  assert.equal(m.firstPrompt, 'Сделай OFAC скан');
+  assert.equal(m.userTurns, 1);
+  assert.equal(L.sessionIssueKey({ title: '', gitBranch: 'claude/nhq-7001-hq' }, ['NHQ']), 'NHQ-7001');
+  assert.equal(L.sessionIssueKey({ title: 'нет ключа' }, ['NHQ']), '');
+  const log = L.sessionToLog(text);
+  assert.deepEqual(log.map((e) => e.kind), ['user', 'text', 'tool']);
+  assert.equal(log[2].text, '$ git status');
+  assert.ok(L.isUnder('d:/Source/Repos/SalesCentral/master', ['D:\\source\\repos\\SalesCentral']));
+  assert.ok(!L.isUnder('D:\\source\\repos\\SalesCentralX', ['D:\\source\\repos\\SalesCentral']));
+});

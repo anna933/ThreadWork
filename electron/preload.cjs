@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('api', {
   devEditor: call('dev:editor'),
   devPushMr: call('dev:pushMr'),
   devRemove: call('dev:remove'),
+  ccSessions: call('cc:sessions'),
+  ccAttach: call('cc:attach'),
   openExternal: call('open:external'),
   testNotification: call('notify:test'),
   setTheme: call('theme:set'),

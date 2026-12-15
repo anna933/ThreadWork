@@ -54,21 +54,69 @@ function Activity({ a }) {
   );
 }
 
+/** Окно «Подключить сессию Claude Code»: сессии из папок рабочих проектов, ключ задачи, подключение. */
+function AttachSession({ onClose, onDone }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [keys, setKeys] = useState({});
+  const [busy, setBusy] = useState('');
+  useEffect(() => {
+    api.ccSessions().then((d) => { setData(d); setKeys(Object.fromEntries(d.sessions.map((x) => [x.sessionId, x.key || '']))); })
+      .catch((e) => setErr(e.message));
+  }, []);
+  async function attach(x) {
+    setErr('');
+    if (x.maybeOpen && !window.confirm('В эту сессию писали меньше 2 минут назад: возможно, она ещё открыта. Подключай, только если закрыла её там. Подключить?')) return;
+    setBusy(x.sessionId);
+    try { const run = await api.ccAttach(x.sessionId, String(keys[x.sessionId] || '').trim().toUpperCase(), x.title); onDone(run); }
+    catch (e) { setErr(e.message); } finally { setBusy(''); }
+  }
+  return (
+    <Modal wide onClose={onClose}>
+      <h3 style={{ marginTop: 0 }}>Подключить сессию Claude Code</h3>
+      <div className="xs muted" style={{ marginBottom: 8 }}>
+        Сессии с этого компьютера (терминал, приложение Claude, IDE) из папок рабочих проектов{data?.roots?.length ? `: ${data.roots.join(', ')}` : ''}.
+        После подключения пиши в неё здесь, а в старом окне не продолжай — одну сессию нельзя вести в двух местах.
+      </div>
+      {err && <div className="err" style={{ margin: '0 0 8px' }}>{err}</div>}
+      {!data && !err && <div className="muted">Ищу сессии…</div>}
+      {data && !data.roots.length && <div className="muted">В Настройки → Проекты не указаны пути репозиториев.</div>}
+      {data && data.roots.length > 0 && !data.sessions.length && <div className="muted">Сессий в папках рабочих проектов не нашлось.</div>}
+      <div className="cclist">
+        {data?.sessions.map((x) => (
+          <div key={x.sessionId} className="ccrow">
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div><b>{x.title || x.firstPrompt.slice(0, 90) || x.sessionId}</b>{x.maybeOpen && <Chip tone="warn">возможно, открыта</Chip>}{!x.cwdExists && <Chip tone="neu">папки нет</Chip>}</div>
+              <div className="xs muted">{ago(x.updatedAt)} · {x.userTurns} сообщ. · {x.gitBranch ? `ветка ${x.gitBranch} · ` : ''}{x.cwd}</div>
+              {x.title && x.firstPrompt && <div className="xs faint ccprompt">{x.firstPrompt}</div>}
+            </div>
+            <input className="cckey" placeholder="NHQ-1234" value={keys[x.sessionId] || ''} onChange={(e) => setKeys((k) => ({ ...k, [x.sessionId]: e.target.value }))} />
+            <button className="primary" disabled={!!busy || !/^[A-Za-z][A-Za-z0-9]+-\d+$/.test(String(keys[x.sessionId] || '').trim())} onClick={() => attach(x)}>{busy === x.sessionId ? 'Подключаю…' : 'Подключить'}</button>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
 export default function Dev({ runs, focus }) {
   const [sel, setSel] = useState(focus?.id || runs[0]?.id);
   useEffect(() => { if (focus?.id) setSel(focus.id); }, [focus]);
   const run = runs.find((r) => r.id === sel);
+  const [attachOpen, setAttachOpen] = useState(false);
 
   return (
     <>
       <div className="runs">
+        <div className="runs-tools"><button className="small" onClick={() => setAttachOpen(true)}>Подключить сессию Claude Code</button></div>
+        {attachOpen && <AttachSession onClose={() => setAttachOpen(false)} onDone={(r) => { setAttachOpen(false); setSel(r.id); }} />}
         {!runs.length && <div className="empty">Запусков пока нет. Нажми «В разработку» на карточке задачи.</div>}
         {runs.map((r) => {
           const [tone, text] = RUN_STATUS[r.status] || ['neu', r.status];
           return (
             <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''}`} onClick={() => setSel(r.id)}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span><span className="key">{r.key}</span> <span className="faint xs">{r.line === 'review' ? 'ревью' : r.line}</span></span>
+                <span><span className="key">{r.key}</span> <span className="faint xs">{r.line === 'review' ? 'ревью' : r.imported ? 'Claude Code' : r.line}</span></span>
                 {r.needsAnswer ? <Chip tone="bad">❓ ждёт ответа</Chip>
                   : pendingFindings(r).length ? <Chip tone="bad">❓ замечания: решить</Chip>
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
@@ -118,7 +166,7 @@ function RunDetail({ run }) {
           <span className="spacer" />
           <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>
         </div>
-        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : run.dir}</div>
+        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>
         <div>
           {(run.repos || []).map((r) => (
             <Chip key={r.name} tone={r.git?.unpushed ? 'warn' : 'neu'}>
@@ -132,10 +180,10 @@ function RunDetail({ run }) {
           <button onClick={act(() => api.devTerminal(run.id))}>Терминал</button>
           <button className={showTime ? 'primary' : ''} onClick={() => setShowTime((v) => !v)}>Время → Tempo</button>
           {!isReview && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
-          {!isReview && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
-          {!isReview && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
+          {!isReview && !run.imported && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
+          {!isReview && !run.imported && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
           <span className="spacer" />
-          <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview ? 'Убрать из списка' : 'Удалить worktree'}</button>
+          <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview || run.imported ? 'Убрать из списка' : 'Удалить worktree'}</button>
         </div>
         {showTime && <ClaudeTimeBox issueKey={run.key} agentSeconds={Math.round((run.agentMs || 0) / 1000)} />}
         {(note || run.error) && <div className="err" style={{ margin: '8px 0 0' }}>{note || run.error}</div>}

@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, sessionMeta, sessionToLog, isUnder } = require('./logic.cjs');
 const timelog = require('./timelog.cjs');
 
 // /mr-review спрашивает через AskUserQuestion, а в фоне спросить некого — передаём заранее данное разрешение.
@@ -408,6 +408,31 @@ class DevRunner extends EventEmitter {
     const picked = (indices || []).filter((i) => ask.findings[i]);
     return this.enqueue(r, { kind: 'publish', ref, indices: picked },
       picked.length ? `Публикуем ${picked.length} из ${ask.findings.length} новых замечаний в ${ref}` : `Новые замечания в ${ref} не публикуем`);
+  }
+
+  /**
+   * Подключить сессию Claude Code, начатую вне ThreadWork (терминал, приложение Claude, IDE):
+   * отдельный запуск задачи с этой сессией и её папкой; история — в чат, дальше переписка идёт отсюда.
+   */
+  attachSession(sessionId, key, title) {
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key || ''))) throw new Error('Укажи ключ задачи, например NHQ-1234');
+    for (const x of this.runs.values()) if (x.sessionId === sessionId) throw new Error(`Эта сессия уже подключена: ${x.key}`);
+    const ccsessions = require('./ccsessions.cjs');
+    const file = ccsessions.fileOf(sessionId);
+    const text = fs.readFileSync(file, 'utf8');
+    const meta = sessionMeta(text);
+    if (!meta.cwd || !isUnder(meta.cwd, ccsessions.workRoots(store.getSettings()))) throw new Error('Сессия не из папки рабочего проекта');
+    const r = this.ensureRun(key, `cc-${sessionId.slice(0, 6)}`, title || meta.title || '');
+    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error('Этот запуск сейчас занят');
+    r.imported = { sessionId, file, at: Date.now(), branch: meta.gitBranch };
+    r.sessionId = sessionId;
+    r.cwd = meta.cwd;
+    r.dir = meta.cwd;
+    r.status = 'done';
+    r.log = sessionToLog(text, MAX_LOG - 1);
+    this.log(r, { kind: 'info', text: `Подключена сессия Claude Code ${sessionId} (${meta.cwd}${meta.gitBranch ? `, ветка ${meta.gitBranch}` : ''}). Дальше — пиши здесь; в старом окне её не продолжай.` });
+    store.setState('runs', this.list());
+    return this.summary(r);
   }
 
   /** Продолжить ту же сессию Claude с сообщением. */

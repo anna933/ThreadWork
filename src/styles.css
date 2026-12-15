@@ -234,3 +234,9 @@ button.chip { border: none; cursor: pointer; }
 
 /* контекст и лимиты над полем ввода чата */
 .limitsbar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--surface); }
+/* подключение сессий Claude Code */
+.runs-tools { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.cclist { max-height: 60vh; overflow: auto; }
+.ccrow { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.ccprompt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cckey { width: 110px; }
