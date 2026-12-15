@@ -21,7 +21,8 @@
 | `summary.cjs` | Пересказ задачи RU/EN |
 | `daily.cjs` | Отчёт для дейлика по расписанию |
 | `usage.cjs` | Лимиты Claude через `claude -p "/usage"` |
-| `slack.cjs` | Поиск упоминаний |
+| `timelog.cjs` | Накопление фактического времени Claude по задаче, дате и виду работы (`claudeTime.json`) |
+| `tempo.cjs` | Tempo REST API v4: атрибут «Claude AI …», создание ворклогов |
 
 ## Опрос
 
@@ -60,6 +61,10 @@ Claude запускается как `claude -p --output-format stream-json --ve
 ### Исправление замечаний
 
 Выбранные треды ревьюеров отдаются Claude в сессии разработки этой задачи: исправить, прогнать тесты, запушить, ответить в тредах.
+
+## Время Claude → Tempo
+
+Каждый запуск `claude` в `devrunner` идёт через `createActivityClock`: основной вид — review (ревью, публикация) или development; у новой задачи время до первого Edit/Write — research; время Bash-команд с тестами (`isTestCommand`) переносится в testing. Анализ Open-задач (`planner`) — research поровну на задачи. Итог копится в `timelog` по ключу `задача|дата|вид`. В Tempo уходит только по кнопке на вкладке «Время» (`time:log`): `POST /worklogs` с `issueId` из Jira, `authorAccountId` = я и `attributes: [{ key, value }]` из `matchClaudeAttribute`. Списанная строка переезжает в историю.
 
 ## Тесты
 

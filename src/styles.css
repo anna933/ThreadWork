@@ -218,3 +218,16 @@ button.chip { border: none; cursor: pointer; }
 .settings .grid2 { grid-template-columns: 190px 1fr; }
 .repo { display: grid; grid-template-columns: 110px 140px 1fr 160px 150px auto; gap: 6px; align-items: center; margin-bottom: 6px; }
 .empty { padding: 30px; text-align: center; color: var(--muted); }
+
+/* Время Claude → Tempo */
+.timepage { max-width: 1100px; padding: 14px 18px 40px; }
+.timepage h3 { margin: 0 0 4px; }
+.timepage .c-ok { padding: 6px 10px; border-radius: var(--radius); }
+.timepage .err { margin: 6px 0; }
+.timetable { width: 100%; border-collapse: collapse; margin-top: 10px; }
+.timetable th { text-align: left; font-weight: 600; font-size: 12px; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.timetable td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.timetable tr.off td { opacity: .55; }
+.manualrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.claudetime { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+.claudetime .ctrow { display: flex; align-items: center; gap: 8px; margin-top: 6px; }

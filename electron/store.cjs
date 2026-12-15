@@ -9,7 +9,8 @@ const DEFAULTS = {
     reviewerFields: { NHQ: ['customfield_10557', 'customfield_10558'], SAM: ['customfield_10640', 'customfield_10641'] },
   },
   gitlab: { host: 'git.netevia.dev', group: 'hq', bots: ['GitLabDuo'] },
-  slack: { enabled: false },
+  // Tempo: списание времени Claude с атрибутом «Claude AI …»; токен — в secrets (safeStorage)
+  tempo: { baseUrl: 'https://api.tempo.io/4' },
   // Где искать клоны репозиториев для ревью MR, которых нет в настройках проектов
   review: { reposDir: '' },
   // Отчёт к дейлику: по будням строго в 7:00 EST (UTC−5 круглый год, без перехода на летнее время)
@@ -65,6 +66,7 @@ function merge(def, val) {
 
 function getSettings() {
   const s = merge(DEFAULTS, readJson('settings.json', {}));
+  delete s.slack; // интеграция со Slack убрана; старый ключ в settings.json игнорируется
   if (!s.dev.worktreesDir) s.dev.worktreesDir = path.join(app.getPath('home'), 'threadwork-worktrees');
   if (!s.review.reposDir) {
     // по умолчанию — папка, где лежит клон первого репозитория проекта (D:\source\repos\SalesCentral → D:\source\repos)

@@ -555,7 +555,104 @@ function quoteCmdArg(a) {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
+// ── Учёт времени Claude для Tempo ──────────────────────────────────────────
+
+/** Виды работы Claude → названия значений атрибута Tempo. */
+const CLAUDE_ACTIVITIES = {
+  research: 'Claude AI Research',
+  review: 'Claude AI Code review',
+  development: 'Claude AI Development',
+  testing: 'Claude AI Testing',
+};
+
+/** Команда Bash запускает тесты? (её время идёт в «Testing», а не в «Development») */
+function isTestCommand(cmd) {
+  return /(^|[\s;&|(])(dotnet(\.exe)?\s+test|(npm|yarn|pnpm)(\.cmd)?\s+(run\s+)?test|npx(\.cmd)?\s+(jest|vitest|playwright\s+test|mocha)|jest|vitest|pytest|go\s+test|mvn\w*\s+(\S+\s+)*test|gradlew?\w*\s+(\S+\s+)*test|node\s+--test)\b/i.test(String(cmd || ''));
+}
+
+const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+
+/**
+ * Часы одного запуска Claude: делят фактическое время по видам работы.
+ * main — основной вид (development | review); researchFirst — до первой правки файла идёт «Research»;
+ * splitTesting — время команд с тестами уходит в «Testing».
+ * onEvent получает разобранные строки stream-json, finish возвращает { вид: мс }.
+ */
+function createActivityClock(main, { researchFirst = false, splitTesting = false } = {}, start = Date.now()) {
+  let phase = researchFirst ? 'research' : main;
+  let phaseStart = start;
+  const acc = {};
+  const testByPhase = {};
+  const tests = new Map();
+  const add = (o, k, ms) => { if (ms > 0) o[k] = (o[k] || 0) + ms; };
+  return {
+    onEvent(ev, now = Date.now()) {
+      if (ev?.type === 'assistant') {
+        for (const c of ev.message?.content || []) {
+          if (c.type !== 'tool_use') continue;
+          if (phase === 'research' && EDIT_TOOLS.has(c.name)) { add(acc, 'research', now - phaseStart); phase = main; phaseStart = now; }
+          if (splitTesting && c.name === 'Bash' && isTestCommand(c.input?.command)) tests.set(c.id, now);
+        }
+      } else if (ev?.type === 'user') {
+        for (const c of ev.message?.content || []) {
+          if (c.type === 'tool_result' && tests.has(c.tool_use_id)) {
+            add(testByPhase, phase, now - tests.get(c.tool_use_id));
+            tests.delete(c.tool_use_id);
+          }
+        }
+      }
+    },
+    finish(now = Date.now()) {
+      for (const t of tests.values()) add(testByPhase, phase, now - t);
+      tests.clear();
+      add(acc, phase, now - phaseStart);
+      for (const [p, ms] of Object.entries(testByPhase)) {
+        const moved = Math.min(ms, acc[p] || 0);
+        acc[p] -= moved;
+        if (!acc[p]) delete acc[p];
+        add(acc, 'testing', moved);
+      }
+      return acc;
+    },
+  };
+}
+
+/** Дата YYYY-MM-DD и время HH:mm:ss в локальном поясе компьютера. */
+function localDate(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function localTime(ms) {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+
+/**
+ * Найти в атрибутах Tempo (GET /work-attributes) список со значениями «Claude AI …».
+ * Возвращает { key, name, values: { вид: значение }, missing: [названия] } или null.
+ */
+function matchClaudeAttribute(attrs) {
+  let best = null;
+  for (const a of attrs || []) {
+    if (a.type !== 'STATIC_LIST') continue;
+    const entries = (a.values || []).map((v) => ({ value: v, label: a.names?.[v] || v }));
+    const values = {};
+    for (const [kind, title] of Object.entries(CLAUDE_ACTIVITIES)) {
+      const hit = entries.find((e) => norm(e.label) === norm(title) || norm(e.value) === norm(title));
+      if (hit) values[kind] = hit.value;
+    }
+    const n = Object.keys(values).length;
+    if (n && (!best || n > Object.keys(best.values).length)) {
+      best = { key: a.key, name: a.name, values, missing: Object.entries(CLAUDE_ACTIVITIES).filter(([k]) => !values[k]).map(([, t]) => t) };
+    }
+  }
+  return best;
+}
+
 module.exports = {
+  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,

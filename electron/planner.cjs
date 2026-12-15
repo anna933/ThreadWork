@@ -5,6 +5,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const data = require('./data.cjs');
 const { quoteCmdArg, parsePlan, projectForIssue } = require('./logic.cjs');
+const timelog = require('./timelog.cjs');
 
 const isWin = process.platform === 'win32';
 const TOOLS = 'Read,Grep,Glob,Bash(git log:*),Bash(git grep:*),Bash(git show:*),Bash(git ls-files:*)';
@@ -109,7 +110,14 @@ async function analyze(runner, onUpdate, model = '') {
     const cwd = await runner.resolveRepoPath(project.repos[0]);
     const issues = [];
     for (const t of tasks) issues.push(await jira.getIssue(t.key));
-    const r = await runClaude(buildPrompt(issues), cwd, model);
+    const t0 = Date.now();
+    let r;
+    try { r = await runClaude(buildPrompt(issues), cwd, model); }
+    finally {
+      // время анализа — Research, поровну на разобранные задачи
+      const per = (Date.now() - t0) / tasks.length;
+      try { for (const t of tasks) timelog.add(t.key, 'research', per, t0); } catch { /* не критично */ }
+    }
     const plan = parsePlan(r.text, tasks.map((t) => t.key));
     const info = Object.fromEntries(tasks.map((t) => [t.key, { summary: t.summary, priority: t.priority, type: t.type, time: t.time?.label }]));
     state = { status: 'done', startedAt: state.startedAt, finishedAt: Date.now(), costUsd: r.costUsd, plan, info, keys: tasks.map((t) => t.key), model };

@@ -2,7 +2,6 @@
 const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
-const slack = require('./slack.cjs');
 const L = require('./logic.cjs');
 
 let lastBoard = null;
@@ -140,15 +139,12 @@ async function loadReviews() {
   return { items, extra, fresh, loadedAt: Date.now() };
 }
 
-/** Лента: todo из GitLab + упоминания в Slack. */
+/** Лента: todo из GitLab. */
 async function loadFeed() {
   const s = store.getSettings();
   const dismissed = new Set(store.getState('feedDismissed', []));
   const errors = [];
-  const [todos, mentions] = await Promise.all([
-    gitlab.todos().catch((e) => { errors.push(e.message); return []; }),
-    s.slack.enabled ? slack.mentions().catch((e) => { errors.push(e.message); return []; }) : [],
-  ]);
+  const todos = await gitlab.todos().catch((e) => { errors.push(e.message); return []; });
   const actions = {
     review_requested: 'запросил(а) ревью', mentioned: 'упомянул(а) тебя', directly_addressed: 'обратился(ась) к тебе',
     unmergeable: 'MR стал unmergeable', review_submitted: 'оставил(а) ревью', approval_required: 'нужен твой апрув',
@@ -163,7 +159,6 @@ async function loadFeed() {
       keys: L.extractKeys(t.target?.title, t.target?.source_branch, t.body),
       isBot: (s.gitlab.bots || []).includes(t.author?.username),
     })),
-    ...mentions.map((m) => ({ ...m, title: `${m.author} в ${m.channel}`, keys: L.extractKeys(m.text) })),
   ].filter((x) => !dismissed.has(x.id)).sort((a, b) => b.ts - a.ts);
   const seen = new Set(store.getState('feedSeen', []));
   const fresh = items.filter((x) => !seen.has(x.id) && !x.isBot);

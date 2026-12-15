@@ -6,7 +6,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 export default function Settings({ initial, onSaved, onUi }) {
   const [s, setS] = useState(initial ? clone(initial.settings) : null);
   const [jiraToken, setJiraToken] = useState('');
-  const [slackToken, setSlackToken] = useState('');
+  const [tempoToken, setTempoToken] = useState('');
   const [boards, setBoards] = useState(null);
   const [checks, setChecks] = useState({});
   const [saved, setSaved] = useState('');
@@ -31,9 +31,9 @@ export default function Settings({ initial, onSaved, onUi }) {
 
   async function save() {
     if (jiraToken) await api.setSecret('jiraToken', jiraToken);
-    if (slackToken) await api.setSecret('slackToken', slackToken);
+    if (tempoToken) await api.setSecret('tempoToken', tempoToken);
     await api.setSettings(s);
-    setJiraToken(''); setSlackToken('');
+    setJiraToken(''); setTempoToken('');
     const fresh = await api.getSettings();
     setSaved('Сохранено');
     setTimeout(() => setSaved(''), 2500);
@@ -112,6 +112,21 @@ export default function Settings({ initial, onSaved, onUi }) {
         </fieldset>
 
         <fieldset>
+          <legend>Tempo — время Claude</legend>
+          <div className="grid2">
+            <span>API-токен</span>
+            <span>
+              <input type="password" style={{ width: 320 }} value={tempoToken} placeholder={initial.hasTempoToken ? 'сохранён — введи, чтобы заменить' : 'Tempo → Settings → API integration'} onChange={(e) => setTempoToken(e.target.value)} />
+              {' '}<button className="small" onClick={() => check('tempo', async () => { if (tempoToken) await api.setSecret('tempoToken', tempoToken); await api.setSettings(s); return api.checkTempo(); })}>Проверить</button>
+              {' '}<span className="small">{checks.tempo}</span>
+            </span>
+            <span>Адрес API</span><input value={s.tempo?.baseUrl || ''} placeholder="https://api.tempo.io/4" onChange={(e) => set('tempo.baseUrl', e.target.value)} />
+            <span />
+            <span className="xs muted">Время работы Claude копится на вкладке «Время» по задачам и видам работы (Claude AI Research / Code review / Development / Testing). В Tempo оно уходит только по кнопке, с твоего аккаунта.</span>
+          </div>
+        </fieldset>
+
+        <fieldset>
           <legend>GitLab (через glab)</legend>
           <div className="grid2">
             <span>Хост</span><input value={s.gitlab.host} onChange={(e) => set('gitlab.host', e.target.value)} />
@@ -119,21 +134,6 @@ export default function Settings({ initial, onSaved, onUi }) {
             <span>Боты</span><input value={(s.gitlab.bots || []).join(', ')} onChange={(e) => set('gitlab.bots', e.target.value.split(/[\s,]+/).filter(Boolean))} />
             <span />
             <span><button className="small" onClick={() => check('gitlab', async () => { await api.setSettings(s); return api.checkGitlab(); })}>Проверить glab</button> <span className="small">{checks.gitlab}</span></span>
-          </div>
-        </fieldset>
-
-        <fieldset>
-          <legend>Slack</legend>
-          <div className="grid2">
-            <span>Упоминания</span><span><input type="checkbox" checked={s.slack.enabled} onChange={(e) => set('slack.enabled', e.target.checked)} /> показывать в ленте и на карточках</span>
-            <span>User token</span>
-            <span>
-              <input type="password" style={{ width: 320 }} value={slackToken} placeholder={initial.hasSlackToken ? 'сохранён — введи, чтобы заменить' : 'xoxp-…'} onChange={(e) => setSlackToken(e.target.value)} />
-              {' '}<button className="small" onClick={() => check('slack', async () => { if (slackToken) await api.setSecret('slackToken', slackToken); return api.checkSlack(); })}>Проверить</button>
-              {' '}<span className="small">{checks.slack}</span>
-            </span>
-            <span />
-            <span className="xs muted">Нужно Slack-приложение с пользовательским токеном и правом <code>search:read</code> (api.slack.com/apps → OAuth &amp; Permissions → User Token Scopes). Если ставить приложения может только админ — попроси его.</span>
           </div>
         </fieldset>
 

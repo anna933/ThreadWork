@@ -348,3 +348,47 @@ test('промпты содержат ключевые инструкции', ()
   assert.match(th, /a\.cs:3/);
   assert.match(th, /> use async/);
 });
+
+test('isTestCommand: команды с тестами', () => {
+  for (const c of ['dotnet test', 'cd hq && dotnet test --no-build', 'npm test', 'npm.cmd run test', 'npx vitest run', 'pytest -q', 'node --test test/']) assert.equal(L.isTestCommand(c), true, c);
+  for (const c of ['dotnet build', 'git status', 'npm install', 'cat latest.txt', 'grep -r test src']) assert.equal(L.isTestCommand(c), false, c);
+});
+
+const tool = (id, name, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+const res = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id }] } });
+
+test('createActivityClock: research до первой правки, тесты отдельно', () => {
+  const c = L.createActivityClock('development', { researchFirst: true, splitTesting: true }, 0);
+  c.onEvent(tool('a', 'Read', { file_path: 'x' }), 1000);
+  c.onEvent(tool('b', 'Edit', { file_path: 'x' }), 10 * 60000); // 10 мин разведки
+  c.onEvent(tool('t', 'Bash', { command: 'dotnet test' }), 20 * 60000);
+  c.onEvent(res('t'), 25 * 60000); // 5 мин тестов
+  const acc = c.finish(30 * 60000);
+  assert.deepEqual(acc, { research: 10 * 60000, development: 15 * 60000, testing: 5 * 60000 });
+});
+
+test('createActivityClock: ревью целиком в Code review', () => {
+  const c = L.createActivityClock('review', {}, 0);
+  c.onEvent(tool('t', 'Bash', { command: 'dotnet test' }), 1000);
+  c.onEvent(res('t'), 2000);
+  assert.deepEqual(c.finish(60000), { review: 60000 });
+});
+
+test('createActivityClock: незавершённый тест считается до конца запуска', () => {
+  const c = L.createActivityClock('development', { splitTesting: true }, 0);
+  c.onEvent(tool('t', 'Bash', { command: 'npm test' }), 40000);
+  assert.deepEqual(c.finish(60000), { development: 40000, testing: 20000 });
+});
+
+test('matchClaudeAttribute: значения Claude AI в атрибуте Tempo', () => {
+  const attrs = [
+    { key: '_Other_', type: 'INPUT_FIELD' },
+    { key: '_Activity_', name: 'Activity', type: 'STATIC_LIST', values: ['ClaudeAIResearch', 'ClaudeAICodereview', 'ClaudeAIDevelopment', 'Research', 'Testing'],
+      names: { ClaudeAIResearch: 'Claude AI Research', ClaudeAICodereview: 'Claude AI Code review', ClaudeAIDevelopment: 'Claude AI Development', Research: 'Research', Testing: 'Testing' } },
+  ];
+  const m = L.matchClaudeAttribute(attrs);
+  assert.equal(m.key, '_Activity_');
+  assert.deepEqual(m.values, { research: 'ClaudeAIResearch', review: 'ClaudeAICodereview', development: 'ClaudeAIDevelopment' });
+  assert.deepEqual(m.missing, ['Claude AI Testing']); // «Testing» без Claude AI не подходит
+  assert.equal(L.matchClaudeAttribute([{ key: 'x', type: 'STATIC_LIST', values: ['Research'] }]), null);
+});

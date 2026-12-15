@@ -6,6 +6,7 @@ import Feed from './Feed.jsx';
 import Dev from './Dev.jsx';
 import Settings from './Settings.jsx';
 import Daily from './Daily.jsx';
+import Time from './Time.jsx';
 import UsageWidget from './Usage.jsx';
 
 export default function App() {
@@ -19,12 +20,16 @@ export default function App() {
   const [focus, setFocus] = useState({}); // { key } или { id } для перехода из уведомления
   const [refreshing, setRefreshing] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [timePending, setTimePending] = useState(0);
 
   useEffect(() => {
     api.getSettings().then(setSettings);
     api.devList().then(setRuns);
     api.dailyList().then((d) => setDaily({ data: d }));
+    const countTime = (l) => setTimePending(l.pending.filter((p) => p.ms >= 30000).length);
+    api.timeList().then(countTime);
     const offs = [
+      api.onTime(countTime),
       api.onBoard((r) => setBoard(r.ok ? { data: r.data } : (prev) => ({ ...prev, error: r.error, loading: false }))),
       api.onReviews((r) => setReviews(r.ok ? { data: r.data } : (prev) => ({ ...prev, error: r.error, loading: false }))),
       api.onFeed((r) => setFeed(r.ok ? { data: r.data } : (prev) => ({ ...prev, error: r.error, loading: false }))),
@@ -78,6 +83,7 @@ export default function App() {
         <Tab id="reviews" tab={tab} set={setTab} n={reviewCount} tone="bad">Ревью</Tab>
         <Tab id="dev" tab={tab} set={setTab} n={running} tone="acc" extra={waiting ? <span className="badge c-bad" title="Claude ждёт ответа">❓ {waiting}</span> : null}>Разработка</Tab>
         <Tab id="daily" tab={tab} set={setTab}>Дейлик</Tab>
+        <Tab id="time" tab={tab} set={setTab} n={timePending} tone="acc">Время</Tab>
         <Tab id="settings" tab={tab} set={setTab}>Настройки</Tab>
         <span className="spacer" />
         <UsageWidget open={usageOpen} setOpen={setUsageOpen} />
@@ -92,7 +98,8 @@ export default function App() {
         {tab === 'reviews' && <Reviews state={reviews} board={board.data} go={go} runsByKey={runsByKey} />}
         {tab === 'feed' && <Feed state={feed} go={go} />}
         {tab === 'dev' && <Dev runs={runs} focus={focus} />}
-        {tab === 'daily' && <Daily state={daily} settings={settings?.settings} />}
+        {tab === 'time' && <Time go={go} />}
+        {tab === 'daily' &&<Daily state={daily} settings={settings?.settings} />}
         {tab === 'settings' && <Settings initial={settings} onSaved={(s) => { setSettings(s); api.refresh(); }} onUi={setSettings} />}
       </div>
     </div>

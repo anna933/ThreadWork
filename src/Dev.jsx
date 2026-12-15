@@ -80,6 +80,7 @@ function RunDetail({ run }) {
   const [log, setLog] = useState([]);
   const [msg, setMsg] = useState('');
   const [diff, setDiff] = useState(null);
+  const [showTime, setShowTime] = useState(false);
   const [note, setNote] = useState('');
   const logRef = useRef(null);
   const active = ['running', 'preparing', 'queued'].includes(run.status);

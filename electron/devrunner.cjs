@@ -7,7 +7,8 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock } = require('./logic.cjs');
+const timelog = require('./timelog.cjs');
 
 // /mr-review спрашивает через AskUserQuestion, а в фоне спросить некого — передаём заранее данное разрешение.
 // Одной строкой и без %: аргумент идёт через cmd.exe.
@@ -444,6 +445,7 @@ class DevRunner extends EventEmitter {
     r.pending = null;
     r.status = 'preparing';
     r.startedAt = Date.now();
+    r.jobKind = job.kind; // для учёта времени Claude по видам работы
     this.touch(r);
     const project = projectForIssue(settings.projects, r.key);
     if (!project) throw new Error(`Проект ${r.key.split('-')[0]} не описан в Настройки → Проекты`);
@@ -740,6 +742,11 @@ class DevRunner extends EventEmitter {
       const tag = opts.tag ? `[${opts.tag}] ` : '';
       r.status = 'running';
       const started = Date.now();
+      // честный учёт времени Claude: ревью → Code review; разработка → Development,
+      // команды с тестами → Testing, новая задача до первой правки файла → Research
+      const isReview = r.line === 'review' || ['review', 'publish'].includes(r.jobKind);
+      const clock = createActivityClock(isReview ? 'review' : 'development',
+        { researchFirst: !isReview && r.jobKind === 'task', splitTesting: !isReview }, started);
       this.touch(r);
 
       let buf = '';
@@ -751,6 +758,7 @@ class DevRunner extends EventEmitter {
         while ((i = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, i);
           buf = buf.slice(i + 1);
+          try { clock.onEvent(JSON.parse(line)); } catch { /* не JSON */ }
           for (const e of parseStreamLine(line)) {
             if (e.kind === 'init') { r.sessionId = e.sessionId; if (opts.track) opts.track.sessionId = e.sessionId; }
             if (e.kind === 'result' && e.sessionId && opts.track) opts.track.sessionId = e.sessionId;
@@ -774,6 +782,7 @@ class DevRunner extends EventEmitter {
         const set = this.procs.get(r.id);
         if (set) { set.delete(child); if (!set.size) this.procs.delete(r.id); }
         r.agentMs = (r.agentMs || 0) + (Date.now() - started);
+        try { timelog.addAll(r.key, clock.finish(), started); } catch { /* учёт времени не мешает работе */ }
         resolve({ result, code, errBuf, stopped: !!r.stopRequested });
       });
     });

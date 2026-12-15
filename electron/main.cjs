@@ -9,15 +9,16 @@ const path = require('path');
 const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
-const slack = require('./slack.cjs');
 const data = require('./data.cjs');
 const summary = require('./summary.cjs');
 const daily = require('./daily.cjs');
 const usage = require('./usage.cjs');
 const planner = require('./planner.cjs');
+const tempo = require('./tempo.cjs');
+const timelog = require('./timelog.cjs');
 const { projectForIssue } = require('./logic.cjs');
 const { DevRunner } = require('./devrunner.cjs');
-const { parseDuration, fmtDuration } = require('./logic.cjs');
+const { parseDuration, fmtDuration, localTime } = require('./logic.cjs');
 
 let win = null;
 let runner = null;
@@ -125,8 +126,8 @@ async function refreshFeed() {
     const f = await data.loadFeed();
     send('feed', { ok: true, data: f });
     if (!firstFeed) {
-      for (const it of f.fresh.slice(0, 5)) notify(it.source === 'slack' ? `Slack: ${it.title}` : it.title, it.text, { tab: 'feed', key: it.keys?.[0] });
-      // Упоминание в Slack с ключом задачи — доска подтягивает свежие данные
+      for (const it of f.fresh.slice(0, 5)) notify(it.title, it.text, { tab: 'feed', key: it.keys?.[0] });
+      // Новое уведомление с ключом задачи — доска подтягивает свежие данные
       if (f.fresh.some((x) => x.keys?.length)) refreshBoard();
     }
     firstFeed = false;
@@ -187,19 +188,48 @@ function handle(channel, fn) {
 }
 
 function registerIpc() {
-  handle('settings:get', () => ({ settings: store.getSettings(), hasJiraToken: store.hasSecret('jiraToken'), hasSlackToken: store.hasSecret('slackToken') }));
+  handle('settings:get', () => ({ settings: store.getSettings(), hasJiraToken: store.hasSecret('jiraToken'), hasTempoToken: store.hasSecret('tempoToken') }));
   handle('settings:set', (s) => { const r = store.setSettings(s); applyTheme(r.ui?.theme); jira.reset(); gitlab.reset(); startPolling(); return r; });
   handle('theme:set', (theme) => { applyTheme(theme); return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'; }); // предпросмотр до сохранения
   handle('secret:set', (name, value) => {
-    if (!['jiraToken', 'slackToken'].includes(name)) throw new Error('Неизвестный секрет');
+    if (!['jiraToken', 'tempoToken'].includes(name)) throw new Error('Неизвестный секрет');
     store.setSecret(name, value);
-    jira.reset(); slack.reset();
+    jira.reset(); tempo.reset();
     return true;
   });
   handle('check:jira', async () => { jira.reset(); const m = await jira.myself(); return `${m.displayName} (${m.emailAddress || m.accountId})`; });
   handle('check:gitlab', async () => { gitlab.reset(); const u = await gitlab.me(); return `${u.name} (@${u.username})`; });
-  handle('check:slack', async () => { slack.reset(); const u = await slack.whoami(); return `${u.user} в ${u.team}`; });
+  handle('check:tempo', () => tempo.check());
   handle('jira:boards', () => jira.listBoards());
+
+  // Время Claude → Tempo: накопленное по запускам и ручные записи; списывается только по кнопке
+  handle('time:list', () => timelog.list());
+  handle('time:remove', (ids) => { timelog.remove(ids || []); return timelog.list(); });
+  handle('time:log', async (items) => {
+    const me = await jira.myself();
+    const ids = {};
+    const done = [];
+    const errors = [];
+    for (const it of items || []) {
+      try {
+        const minutes = Number(it.minutes);
+        if (!(minutes >= 1)) throw new Error('меньше минуты — Tempo не примет');
+        if (!/^[A-Z][A-Z0-9]+-\d+$/.test(it.key || '')) throw new Error(`не похоже на ключ задачи: «${it.key || ''}»`);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(it.date || '')) throw new Error('дата должна быть в формате ГГГГ-ММ-ДД');
+        ids[it.key] ||= (await jira.getIssue(it.key)).id;
+        const p = it.pendingId ? timelog.get(it.pendingId) : null;
+        const w = await tempo.addWorklog({
+          issueId: ids[it.key], accountId: me.accountId, seconds: minutes * 60, date: it.date,
+          startTime: p ? localTime(p.firstAt) : (it.startTime || '09:00:00'),
+          description: it.description, activity: it.activity,
+        });
+        timelog.markLogged({ pendingId: it.pendingId || null, key: it.key, date: it.date, activity: it.activity, seconds: minutes * 60, description: it.description || '', tempoId: w?.tempoWorklogId || null, manual: !it.pendingId });
+        done.push(`${it.key} ${minutes} мин`);
+      } catch (e) { errors.push(`${it.key || '?'}: ${e.message}`); }
+    }
+    if (done.length) refreshBoard();
+    return { done, errors, list: timelog.list() };
+  });
 
   handle('refresh', async (what) => {
     if (!what || what === 'board') await refreshBoard();
@@ -321,6 +351,7 @@ function start() {
   runner = new DevRunner();
   runner.on('update', (r) => { send('dev:update', r); updateBadge(); });
   runner.on('removed', (id) => send('dev:removed', id));
+  timelog.events.on('change', (l) => send('time', l));
   // Ревью: уведомление по каждому MR, если их несколько, и итог по задаче
   runner.on('reviewDone', (e) => {
     if (e.total < 2) return; // при одном MR хватит итогового
@@ -355,6 +386,7 @@ function start() {
     refreshBoard();
     refreshUsage().catch(() => {}); // агент потратил часть лимита
   });
+  if (store.hasSecret('slackToken')) store.setSecret('slackToken', ''); // интеграция со Slack убрана — старый токен не храним
   registerIpc();
   applyTheme(store.getSettings().ui?.theme); // до создания окна, чтобы не мигало при запуске
   createWindow();

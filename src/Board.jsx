@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import PlanModal from './Plan.jsx';
-import { api, Bar, Chip, Modal, open, ago, fmtDur, jiraDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, plural, renderMd } from './ui.jsx';
+import { ClaudeTimeBox } from './Time.jsx';
+import { api, Bar, Chip, Modal, open, ago, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, plural, renderMd } from './ui.jsx';
 
 const SEV_ORDER = ['critical', 'major', 'minor', 'trivial'];
 function FindingsChip({ i }) {
@@ -147,7 +148,7 @@ function Card({ i, sel, runs, mentions, onOpen, onStart, go }) {
             Claude ({activeRun.line === 'review' ? 'ревью' : activeRun.line}): {RUN_STATUS[activeRun.status]?.[1]}
           </Chip>
         ))}
-        {mentions.length > 0 && <Chip tone="vio">{mentions[0].source === 'slack' ? 'Slack' : 'GitLab'} · {mentions.length}</Chip>}
+        {mentions.length > 0 && <Chip tone="vio">GitLab · {mentions.length}</Chip>}
       </div>
       {mentions[0] && <div className="quote">{mentions[0].title}: «{mentions[0].text.slice(0, 120)}»</div>}
       {(conflictMrs.length > 0 || canStart || hasFindings) && (
@@ -264,7 +265,7 @@ function IssuePanel({ i, runs, mentions, onClose, onStart, go }) {
           <h5>Упоминания</h5>
           {mentions.map((x) => (
             <div key={x.id} className="small" style={{ marginBottom: 6 }}>
-              <Chip tone={x.source === 'slack' ? 'vio' : 'or'}>{x.source === 'slack' ? 'Slack' : 'GitLab'}</Chip>
+              <Chip tone="or">GitLab</Chip>
               <b>{x.title}</b> <span className="faint">{ago(x.ts)}</span>
               <div className="quote">{x.text}</div>
               {x.url && <button className="link small" onClick={() => open(x.url)}>открыть ↗</button>}
@@ -364,11 +365,11 @@ function TimeBlock({ i }) {
       {t.claudeSeconds > 0 && <div className="muted xs">из них агент Claude работал {fmtDur(t.claudeSeconds)}</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <input style={{ width: 90 }} placeholder="1h 30m" value={val} onChange={(e) => setVal(e.target.value)} />
-        <input style={{ flex: 1 }} placeholder="Что сделано" value={comment} onChange={(e) => setComment(e.target.value)} />
+        <input style={{ flex: 1 }} placeholder="Что сделано (моё время)" value={comment} onChange={(e) => setComment(e.target.value)} />
         <button className="small" onClick={log} disabled={!val}>Залогировать</button>
-        {t.claudeSeconds > 0 && <button className="small" title="Подставить время работы Claude" onClick={() => setVal(jiraDur(t.claudeSeconds))}>+ время Claude</button>}
       </div>
       {msg && <div className="xs muted" style={{ marginTop: 4 }}>{msg}</div>}
+      <ClaudeTimeBox issueKey={i.key} agentSeconds={t.claudeSeconds} />
     </div>
   );
 }
