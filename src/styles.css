@@ -239,6 +239,7 @@ button.chip { border: none; cursor: pointer; }
 .limitsbar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--surface); }
 /* подключение сессий Claude Code */
 .runs-tools { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.runs-search { flex: 1 1 100%; min-width: 0; }
 .cclist { max-height: 60vh; overflow: auto; }
 .ccrow { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
 .ccprompt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

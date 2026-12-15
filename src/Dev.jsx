@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings } from './ui.jsx';
 import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar } from './Usage.jsx';
+import { runSearchText, matchesQuery } from './search.mjs';
 
 /** Шапка ревью: мой раунд по каждому MR и публикуются ли новые замечания сразу или идут мне на решение. */
 /** claude-opus-5[1m] → Opus 5 · 1M */
@@ -119,7 +120,9 @@ export default function Dev({ runs, focus }) {
     const f = runs.find((r) => r.id === focus.id);
     if (f) setScope(isOthers(f) ? 'others' : 'mine');
   }, [focus]);
-  const shown = runs.filter((r) => (scope === 'others') === isOthers(r));
+  const [q, setQ] = useState('');
+  const inScope = runs.filter((r) => (scope === 'others') === isOthers(r));
+  const shown = inScope.filter((r) => matchesQuery(runSearchText(r), q));
   const run = runs.find((r) => r.id === sel && (scope === 'others') === isOthers(r));
   const [attachOpen, setAttachOpen] = useState(false);
   const working = (others) => runs.filter((r) => isOthers(r) === others && ['running', 'preparing', 'queued'].includes(r.status)).length;
@@ -135,9 +138,13 @@ export default function Dev({ runs, focus }) {
             <button className={scope === 'others' ? 'on' : ''} onClick={() => setScope('others')} title="Ревью MR коллег">Не мои ({count(true)})<Busy others /></button>
           </span>
           <button className="small" onClick={() => setAttachOpen(true)} title="Подключённая сессия появится во вкладке «Мои»">Подключить сессию Claude Code</button>
+          <input type="search" className="runs-search" placeholder="Поиск: ключ, название, ветка, ответ Claude" title="Несколько слов — ищутся все сразу. Esc — очистить"
+            value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQ(''); }} />
+          {q && <span className="xs muted">{shown.length} из {inScope.length}</span>}
         </div>
         {attachOpen && <AttachSession onClose={() => setAttachOpen(false)} onDone={(r) => { setAttachOpen(false); setScope('mine'); setSel(r.id); }} />}
-        {!shown.length && <div className="empty">{scope === 'others' ? 'Ревью чужих MR пока нет. Запускается из вкладки «Ревью».' : 'Запусков пока нет. Нажми «В разработку» на карточке задачи.'}</div>}
+        {!shown.length && q && inScope.length > 0 && <div className="empty">Ничего не нашлось по «{q}».</div>}
+        {!inScope.length && <div className="empty">{scope === 'others' ? 'Ревью чужих MR пока нет. Запускается из вкладки «Ревью».' : 'Запусков пока нет. Нажми «В разработку» на карточке задачи.'}</div>}
         {shown.map((r) => {
           const [tone, text] = RUN_STATUS[r.status] || ['neu', r.status];
           return (

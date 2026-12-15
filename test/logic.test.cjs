@@ -640,3 +640,20 @@ test('withAttachments: пути файлов добавляются к сооб�
   assert.ok(m.includes('- C:\\a\\1-shot.png') && m.includes('- C:\\a\\2-log.txt'));
   assert.ok(L.withAttachments('', ['x']).startsWith('Посмотри приложенные файлы.'));
 });
+
+test('поиск по задачам: несколько слов, MR, исполнитель, запуски', async () => {
+  const S = await import('../src/search.mjs');
+  const issue = { key: 'NHQ-6979', summary: 'TSYS Direct отчёт', status: 'Code Review', assignee: 'Anna P', mrs: [{ ref: 'core!578', title: 'NHQ-6979 TSYS', source_branch: 'nhq-6979-hq' }] };
+  const t = S.issueSearchText(issue);
+  assert.ok(S.matchesQuery(t, ''));
+  assert.ok(S.matchesQuery(t, '6979'));
+  assert.ok(S.matchesQuery(t, 'tsys  ОТЧЕТ'));
+  assert.ok(S.matchesQuery(t, 'review anna'));
+  assert.ok(S.matchesQuery(t, '!578'));
+  assert.ok(!S.matchesQuery(t, 'tsys nhq-7000'));
+  const run = { key: 'NHQ-7012', summary: 'Фильтр ISO', line: 'hq', repos: [{ name: 'netevia-core', branch: 'NHQ-7012-hq' }], lastText: 'Готово, тесты прошли' };
+  const rt = S.runSearchText(run);
+  assert.ok(S.matchesQuery(rt, 'core iso'));
+  assert.ok(S.matchesQuery(rt, 'тесты'));
+  assert.ok(!S.matchesQuery(rt, 'review'));
+});
