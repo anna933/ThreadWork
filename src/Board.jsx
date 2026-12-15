@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import PlanModal from './Plan.jsx';
+import { issueSearchText, matchesQuery } from './search.mjs';
 import { ClaudeTimeBox } from './Time.jsx';
 import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd } from './ui.jsx';
 
@@ -40,7 +41,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
   const visible = issues.filter((i) => {
     if (onlyMine && !i.assignedToMe) return false;
     if (stat && !FILTERS[stat](i)) return false;
-    if (q && !`${i.key} ${i.summary}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (q && !matchesQuery(issueSearchText(i), q)) return false;
     return true;
   });
   const selIssue = issues.find((i) => i.key === sel);
@@ -56,7 +57,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
           <Stat id="overEstimate" n={summary.overEstimate} tone="bad" stat={stat} setStat={setStat}>задач сверх оценки</Stat>
         </div>
         <div className="toolbar">
-          <input placeholder="Поиск по задачам" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 260 }} />
+          <input type="search" placeholder="Поиск: ключ, название, статус, исполнитель, MR" title="Несколько слов — ищутся все сразу. Esc — очистить" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQ(''); }} style={{ width: 300 }} />
           <div className="seg">
             <button className={onlyMine ? 'on' : ''} onClick={() => setOnlyMine(true)}>Мои</button>
             <button className={!onlyMine ? 'on' : ''} onClick={() => setOnlyMine(false)}>Вся доска</button>
