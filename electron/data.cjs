@@ -58,6 +58,16 @@ function reviewersOf(issue, s) {
   return { l1: personName(u1), l2: personName(u2), l1Id: u1?.accountId, l2Id: u2?.accountId };
 }
 
+const keyMrCache = new Map();
+/** MR задачи по ключу: кэш 15 мин (пусто — 5 мин, вдруг MR скоро появится). */
+async function mrsForKeyCached(key) {
+  const c = keyMrCache.get(key);
+  if (c && Date.now() - c.at < (c.list.length ? 15 : 5) * 60000) return c.list;
+  const list = await gitlab.mrsForKey(key);
+  keyMrCache.set(key, { at: Date.now(), list });
+  return list;
+}
+
 async function loadBoard(agentSecondsByKey = {}) {
   const ctx = await context();
   const { s } = ctx;
@@ -68,6 +78,11 @@ async function loadBoard(agentSecondsByKey = {}) {
   lastBoardMrs = mrs;
   const byKey = L.mapMrsToIssues(mrs);
   const keys = new Set(jb.issues.map((i) => i.key));
+  // MR, влитые до начала спринта (NHQ-7001: hq!958 влит 11.12, спринт начался позже), в общий запрос не попадают —
+  // для задач без MR ищем их по ключу (с кэшем, чтобы не спрашивать GitLab каждый опрос)
+  const missing = [...keys].filter((k) => !byKey[k]);
+  const found = await gitlab.mapLimit(missing, 4, (k) => mrsForKeyCached(k).catch(() => []));
+  missing.forEach((k, n) => { if (found[n].length) byKey[k] = found[n]; });
   // Только MR задач текущего спринта
   const relevant = [...new Set(Object.entries(byKey).filter(([k]) => keys.has(k)).flatMap(([, list]) => list))];
   const openRel = relevant.filter((m) => m.state === 'opened');

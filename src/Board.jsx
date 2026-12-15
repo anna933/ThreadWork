@@ -248,9 +248,9 @@ function IssuePanel({ i, runs, mentions, onClose, onStart, go }) {
       <TimeBlock i={i} />
 
       <div className="section">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-          <h5 style={{ margin: 0 }}>Merge requests</h5>
-          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <h5 style={{ margin: 0, whiteSpace: 'nowrap' }}>Merge requests</h5>
+          <span style={{ display: 'inline-flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, alignItems: 'center' }}>
             <FixReviewButton i={i} runs={runs} go={go} />
             {i.assignedToMe && <SelfReviewButton i={i} run={runs.find((r) => r.line === 'review')} go={go} />}
             {i.mrs.length > 1 && <OpenAllMrsButton mrs={i.mrs} />}
