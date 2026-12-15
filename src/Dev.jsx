@@ -4,6 +4,13 @@ import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar } from './Usage.jsx';
 
 /** Шапка ревью: мой раунд по каждому MR и публикуются ли новые замечания сразу или идут мне на решение. */
+/** claude-opus-5[1m] → Opus 5 · 1M */
+function modelLabel(m) {
+  const one = /\[1m\]/i.test(m);
+  const base = String(m).replace(/\[[^\]]*\]$/, '').replace(/^claude-/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-(\d+)$/, ' $1');
+  return base.charAt(0).toUpperCase() + base.slice(1) + (one ? ' · 1M' : '');
+}
+
 function reviewModeText(modes) {
   if (!modes?.length) return 'раунд определится при запуске';
   const one = (m) => `раунд ${m.round}${m.self ? ' (свой MR)' : ''} · ${m.askMode ? 'новые замечания — на твоё решение' : 'замечания публикуются сразу'}`;
@@ -182,6 +189,7 @@ function RunDetail({ run }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span className="key">{run.key}</span><b>{run.summary}</b><Chip tone={tone}>{text}</Chip>
           <span className="spacer" />
+          {run.context?.model && <span className="xs" title="модель и усилие (effort) сессии Claude">{modelLabel(run.context.model)}{run.context.effort ? ` · ${run.context.effort}` : ''}</span>}
           <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>
         </div>
         <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>

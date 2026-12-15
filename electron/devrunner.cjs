@@ -7,7 +7,12 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, effortFor, lastEffort } = require('./logic.cjs');
+
+/** ~/.claude/settings.json — чтобы показать усилие (effort), которое Claude Code возьмёт по умолчанию. */
+function ccSettings() {
+  try { return JSON.parse(fs.readFileSync(path.join(require('os').homedir(), '.claude', 'settings.json'), 'utf8')); } catch { return {}; }
+}
 const timelog = require('./timelog.cjs');
 
 // /mr-review спрашивает через AskUserQuestion, а в фоне спросить некого — передаём заранее данное разрешение.
@@ -234,7 +239,7 @@ class DevRunner extends EventEmitter {
   }
 
   /** Ревью всех MR задачи командой /mr-review с публикацией замечаний. mrs: [{ key, ref, url, projectPath, ... }] */
-  startReview(key, summary, mrs, model, self = false) {
+  startReview(key, summary, mrs, model, self = false, effort = '') {
     const id = `review:${key}`;
     let r = this.runs.get(id);
     if (!r) {
@@ -243,8 +248,9 @@ class DevRunner extends EventEmitter {
     }
     if (summary) r.summary = summary;
     r.self = !!self;
+    r.effort = effort || '';
     return this.enqueue(r, { kind: 'review', mrs, model: model || '' },
-      `${self ? 'Саморевью' : 'Ревью'} (параллельно): ${mrs.map((m) => m.ref).join(', ')} · модель: ${model || 'по умолчанию Claude Code'}`);
+      `${self ? 'Саморевью' : 'Ревью'} (параллельно): ${mrs.map((m) => m.ref).join(', ')} · модель: ${model || 'по умолчанию Claude Code'} · усилие: ${effort || 'по умолчанию Claude Code'}`);
   }
 
   /** Корень локального клона, из которого /mr-review может ревьюить MR (сам проект или его сабмодуль). */
@@ -629,7 +635,7 @@ class DevRunner extends EventEmitter {
           out = await this.spawnClaude(r, assets.prompt, dev, false, {
             // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
             cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : r.self ? REVIEW_SELF_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
-            allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '',
+            allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '', effort: r.effort || '',
             addDirs: [assets.dir], tag: mr.ref, track, timeSink,
           });
           // раунд 3+: агент вернул новые замечания, не публикуя их → мне на решение
@@ -703,7 +709,7 @@ class DevRunner extends EventEmitter {
       : 'Решение человека: новые замечания НЕ публикуй ни одного. Выполни шаг 12: Summary (новых замечаний к публикации нет), перезапуск merge gate, удали worktree ревью. Коротко отчитайся по-русски.';
     r.sessionId = ask.sessionId;
     const out = await this.spawnClaude(r, message, dev, true, {
-      cwd: ask.cwd, allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: ask.model || '', tag: ask.ref,
+      cwd: ask.cwd, allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: ask.model || '', effort: r.effort || '', tag: ask.ref,
       appendSystemPrompt: 'This is a non-interactive run started from the ThreadWork desktop app; nobody will answer questions. Follow the human decision in the message exactly. Never switch the branch of the main working tree.',
     });
     const st = statusOf(out);
@@ -822,6 +828,9 @@ class DevRunner extends EventEmitter {
     // модель: явная (ревью) → выбранная анализом для этой задачи (и все продолжения её сессии) → общая из настроек
     const model = opts.model ?? (r.model || dev.model);
     if (model) args.push('--model', model);
+    // усилие: явное (ревью) → из настроек разработки → по умолчанию Claude Code (~/.claude/settings.json)
+    const effort = opts.effort ?? (r.effort || dev.effort || '');
+    if (effort) args.push('--effort', effort);
     // как агенту обращаться к разработчику (род из Настройки → Оформление)
     const sys = [opts.appendSystemPrompt, genderNote(store.getSettings().ui?.gender)].filter(Boolean).join(' ');
     if (sys) args.push('--append-system-prompt', sys);
@@ -866,7 +875,10 @@ class DevRunner extends EventEmitter {
             const ev = JSON.parse(line);
             clock.onEvent(ev);
             // заполнение контекста — одной сессии (у параллельного ревью их несколько: считаем первую)
-            if (!tag || !r.context?.tag || r.context.tag === tag) r.context = { ...updateContext(r.context, ev), tag, at: Date.now() };
+            if (!tag || !r.context?.tag || r.context.tag === tag) {
+              r.context = { ...updateContext(r.context, ev), tag, at: Date.now() };
+              if (!r.context.effort && r.context.model) r.context.effort = effort || effortFor(ccSettings(), r.context.model, process.env);
+            }
             // агенты сессии (субагенты Claude): кто сейчас работает и сколько уже закончили
             const ag = updateAgents(r.agents, ev);
             if (ag.finished !== (r.agents?.finished || 0) || Object.keys(ag.running).length !== Object.keys(r.agents?.running || {}).length || ev.parent_tool_use_id) { r.agents = ag; this.touch(r); } else r.agents = ag;
@@ -898,6 +910,13 @@ class DevRunner extends EventEmitter {
         if (!opts.timeSink) r.agentMs = (r.agentMs || 0) + (Date.now() - started);
         // процесс Claude закончился — его агенты больше не работают
         if (r.agents && !(this.procs.get(r.id)?.size)) r.agents = { running: {}, finished: r.agents.finished || 0 };
+        // фактическое усилие — из файла сессии Claude Code (там оно записано у каждого ответа)
+        try {
+          const sid = opts.track?.sessionId || r.sessionId;
+          const file = sid && require('./ccsessions.cjs').fileOf(sid);
+          const eff = file && lastEffort(fs.readFileSync(file, 'utf8').slice(-400000));
+          if (eff && r.context && (!tag || r.context.tag === tag)) r.context.effort = eff;
+        } catch { /* показ усилия не мешает работе */ }
         try {
           if (opts.timeSink) opts.timeSink.push({ acc: clock.finish(), start: started, end: Date.now() });
           else timelog.addAll(r.key, clock.finish(), started);

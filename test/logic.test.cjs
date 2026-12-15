@@ -504,3 +504,22 @@ test('wallClockTime: параллельные процессы — время п
   assert.equal(s.acc.review, 10 * m);
   assert.deepEqual(L.wallClockTime([]).acc, {});
 });
+
+test('effortFor: env, then per-model, then global setting', () => {
+  const { effortFor } = require('../electron/logic.cjs');
+  const cc = { effortLevel: 'high', modelSettings: { 'claude-opus-5-5': { effortLevel: 'medium' } } };
+  assert.equal(effortFor(cc, 'claude-opus-5[1m]'), 'high');
+  assert.equal(effortFor(cc, 'claude-opus-5-5[1m]'), 'medium');
+  assert.equal(effortFor(cc, 'claude-opus-5', { CLAUDE_CODE_EFFORT_LEVEL: 'low' }), 'low');
+  assert.equal(effortFor({}, 'x'), '');
+});
+
+test('lastEffort and sessionStats read effort of the main session', () => {
+  const { lastEffort, sessionStats } = require('../electron/logic.cjs');
+  const lines = [
+    JSON.stringify({ type: 'assistant', effort: 'high', message: { model: 'claude-opus-5', usage: { input_tokens: 10, output_tokens: 5 } } }),
+    JSON.stringify({ type: 'assistant', isSidechain: true, effort: 'low', message: { usage: { input_tokens: 1 } } }),
+  ].join('\n');
+  assert.equal(lastEffort(lines), 'high');
+  assert.equal(sessionStats(lines).context.effort, 'high');
+});

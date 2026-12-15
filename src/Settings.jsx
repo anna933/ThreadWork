@@ -210,6 +210,12 @@ export default function Settings({ initial, onSaved, onUi }) {
             <span className="xs muted">Здесь ищется клон репозитория MR, если его нет в проектах выше. Не нашёлся — репозиторий клонируется во временную папку и удаляется после ревью.</span>
             <span>Команда claude</span><input value={s.dev.claudePath} onChange={(e) => set('dev.claudePath', e.target.value)} />
             <span>Модель</span><input value={s.dev.model} placeholder="по умолчанию" onChange={(e) => set('dev.model', e.target.value)} />
+            <span>Усилие (effort)</span>
+            <span>
+              <select value={s.dev.effort || ''} onChange={(e) => set('dev.effort', e.target.value)}>
+                {[['', 'по умолчанию Claude Code'], ['low', 'low — дёшево'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max — дорого']].map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+              </select>
+            </span>
             <span>Модель для пересказа задач</span><input value={s.dev.summaryModel} placeholder="haiku" onChange={(e) => set('dev.summaryModel', e.target.value)} />
             <span>Режим разрешений</span>
             <span>

@@ -11,12 +11,24 @@ const REVIEW_MODELS = [
   ['haiku', 'Haiku — быстро и дёшево'],
 ];
 
+// Усилие (effort): чем выше, тем глубже думает модель и тем больше токенов уходит
+export const EFFORTS = [
+  ['', 'По умолчанию Claude Code'],
+  ['low', 'low — дёшево'],
+  ['medium', 'medium'],
+  ['high', 'high'],
+  ['xhigh', 'xhigh'],
+  ['max', 'max — дорого'],
+];
+
 export default function Reviews({ state, board, go, runsByKey = {} }) {
   const [mode, setMode] = useState('review');
   const [level, setLevel] = useState(0);
   const [who, setWho] = useState('humans');
   const [model, setModel] = useState(() => localStorage.getItem('reviewModel') || '');
   const pickModel = (m) => { localStorage.setItem('reviewModel', m); setModel(m); };
+  const [effort, setEffort] = useState(() => localStorage.getItem('reviewEffort') || '');
+  const pickEffort = (v) => { localStorage.setItem('reviewEffort', v); setEffort(v); };
 
   return (
     <div className="scroll">
@@ -35,6 +47,10 @@ export default function Reviews({ state, board, go, runsByKey = {} }) {
             Модель ревью
             <select value={model} onChange={(e) => pickModel(e.target.value)}>
               {REVIEW_MODELS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+            </select>
+            Усилие
+            <select value={effort} onChange={(e) => pickEffort(e.target.value)} title="effort: чем выше, тем больше токенов">
+              {EFFORTS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
             </select>
           </label>
         )}
@@ -55,7 +71,7 @@ const needsReview = (m) => m.state === 'opened' && !!m.review?.needsAction;
 
 async function startReview(i, mrs, go, model) {
   try {
-    const r = await api.devReview(i.key, i.summary, mrs.map((m) => mrForRunner(m, i.key, i.summary)), model);
+    const r = await api.devReview(i.key, i.summary, mrs.map((m) => mrForRunner(m, i.key, i.summary)), model, false, localStorage.getItem('reviewEffort') || '');
     go('dev', { id: r.id });
   } catch (e) { alert(e.message); }
 }

@@ -308,6 +308,8 @@ function parseStreamLine(line) {
 function updateContext(prev, ev) {
   const c = { ...(prev || {}) };
   if (ev && typeof ev === 'object') {
+    // усилие (effort) — если Claude Code сообщает его в событии (в файле сессии оно у каждого ответа)
+    if (typeof ev.effort === 'string' && ev.effort && !ev.isSidechain && !ev.parent_tool_use_id) c.effort = ev.effort;
     if (ev.type === 'system' && ev.subtype === 'init' && ev.model) {
       c.model = ev.model;
       if (!c.window) c.window = /\[1m\]/i.test(ev.model) ? 1000000 : 200000;
@@ -396,6 +398,27 @@ function updateAgents(prev, ev, now = Date.now()) {
  * Сведения о сессии Claude Code из её файла: заполнение контекста (по последнему ответу основного агента),
  * стоимость и время работы (последняя запись cost-state).
  */
+/**
+ * Усилие (effort), с которым Claude Code запустит модель, если оно не передано флагом --effort:
+ * переменная CLAUDE_CODE_EFFORT_LEVEL → modelSettings[модель].effortLevel → effortLevel из ~/.claude/settings.json.
+ */
+function effortFor(ccSettings, model, env = {}) {
+  if (env.CLAUDE_CODE_EFFORT_LEVEL) return String(env.CLAUDE_CODE_EFFORT_LEVEL);
+  const base = String(model || '').replace(/\[[^\]]*\]$/, '');
+  return ccSettings?.modelSettings?.[base]?.effortLevel || ccSettings?.effortLevel || '';
+}
+
+/** Последнее усилие (effort) основной сессии в тексте файла сессии Claude Code. */
+function lastEffort(text) {
+  let effort = '';
+  for (const line of String(text || '').split('\n')) {
+    if (!line.includes('"effort":"') || line.includes('"isSidechain":true')) continue;
+    const m = line.match(/"effort":"([a-z]+)"/);
+    if (m) effort = m[1];
+  }
+  return effort;
+}
+
 function sessionStats(text) {
   let context = null;
   let costUsd = 0;
@@ -411,6 +434,8 @@ function sessionStats(text) {
       try { context = updateContext(context, JSON.parse(line)); } catch { /* ignore */ }
     }
   }
+  const effort = lastEffort(text);
+  if (context && effort) context.effort = effort;
   return { context: context?.tokens ? context : null, costUsd, agentMs };
 }
 
@@ -846,6 +871,7 @@ function matchClaudeAttribute(attrs) {
 }
 
 module.exports = {
+  effortFor, lastEffort,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,

@@ -162,7 +162,7 @@ export function SelfReviewButton({ i, run, go }) {
   const model = localStorage.getItem('reviewModel') || '';
   async function start(list) {
     try {
-      const r = await api.devReview(i.key, i.summary, list.map((m) => mrForRunner(m, i.key, i.summary)), model, true);
+      const r = await api.devReview(i.key, i.summary, list.map((m) => mrForRunner(m, i.key, i.summary)), model, true, localStorage.getItem('reviewEffort') || '');
       go('dev', { id: r.id });
     } catch (e) { alert(e.message); }
   }
