@@ -69,7 +69,9 @@ function conflictPrompt({ key, mr, repo }) {
   ].join('\n');
 }
 
-function threadsPrompt({ key, mr, repo, threads }) {
+function threadsPrompt({ key, mr, repo, threads, host, me }) {
+  // те же правила, что у «Исправить замечания»: исправить, запушить, ответить в каждом треде (Duo и своё саморевью — резолвить)
+  if (host) return reviewFixPrompt({ key, items: [{ mr, repo, threads }], host, me });
   const L = [
     `К MR ${mr.ref} (${key}, ветка \`${mr.source_branch}\`) есть нерешённые замечания. Работай в подпапке \`${repo.name}/\`.`,
     '',
@@ -104,12 +106,13 @@ function reviewFixPrompt({ key, items, host, me }) {
   let n = 0;
   for (const it of items) {
     const enc = encodeURIComponent(it.mr.projectPath);
-    L.push(`## Подпапка \`${it.repo.name}/\` — MR ${it.mr.ref} (${it.mr.url})`);
+    // worktree может быть не подпапкой запуска (ветка уже была открыта в другом месте) — даём полный путь
+    L.push(`## Подпапка \`${it.repo.name}/\`${it.repo.worktree ? ` (полный путь \`${String(it.repo.worktree).replace(/\\/g, '/')}\`)` : ''} — MR ${it.mr.ref} (${it.mr.url})`);
     L.push(`Ветка \`${it.mr.source_branch}\` → \`${it.mr.target_branch}\`. API треда: \`projects/${enc}/merge_requests/${it.mr.iid}/discussions/<discussion_id>/notes\``);
     for (const t of it.threads) {
       n++;
       const own = me && t.authorUsername === me;
-      L.push('', `${n}. discussion_id \`${t.id}\` · ${t.authorName}${own ? (t.answered ? ' · МОЁ замечание (саморевью), уже отвечено — проверь, что исправлено, и только резолвь, нового ответа не пиши' : ' · МОЁ замечание (саморевью) — после исправления резолвь') : ''}${t.severity ? ` · ${t.severity}` : ''}${t.file ? ` · ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`);
+      L.push('', `${n}. discussion_id \`${t.id}\` · ${t.authorName}${t.bot ? ' · замечание GitLab Duo — ответь и резолвь тред' : ''}${own ? (t.answered ? ' · МОЁ замечание (саморевью), уже отвечено — проверь, что исправлено, и только резолвь, нового ответа не пиши' : ' · МОЁ замечание (саморевью) — после исправления резолвь') : ''}${t.severity ? ` · ${t.severity}` : ''}${t.file ? ` · ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`);
       L.push(String(t.body).split('\n').map((s) => '   > ' + s).join('\n'));
       if (t.lastBody) L.push(`   Последний ответ в треде (${t.lastAuthorName}): ${t.lastBody.replace(/\s+/g, ' ')}`);
     }
@@ -125,6 +128,7 @@ function reviewFixPrompt({ key, items, host, me }) {
   L.push('   исправлено → что изменено и короткий хеш коммита; не исправлено → почему (аргумент, а не «не согласен»).');
   L.push(`   Команда: \`glab api --hostname ${host} -X POST "projects/<проект>/merge_requests/<iid>/discussions/<discussion_id>/notes" -f "body=<текст>"\` (путь проекта и iid — в заголовке MR выше).`);
   L.push(`   Треды ревьюеров не резолвь — это делает ревьюер. Исключение — треды с пометкой «МОЁ замечание (саморевью)»: их автор — я сама, ревьюер тоже я; если исправлено, после ответа резолвь: \`glab api --hostname ${host} -X PUT "projects/<проект>/merge_requests/<iid>/discussions/<discussion_id>?resolved=true"\`; если не исправлено — оставь открытым.`);
+  L.push(`   Замечания GitLab Duo (пометка «замечание GitLab Duo»): тоже ответь в треде — исправлено (что и коммит) или почему не по делу — и после ответа резолвь тред той же командой с ?resolved=true.`);
   L.push('   Не пиши в треды, по которым есть вопрос к человеку.');
   L.push('6. Не меняй статусы задач в Jira и ничего не делай вне указанных подпапок.');
   L.push('', '## В конце');

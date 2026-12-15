@@ -547,7 +547,7 @@ class DevRunner extends EventEmitter {
       const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr' });
       prompt = job.kind === 'conflict'
         ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws })
-        : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads });
+        : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => '') });
     } else if (job.kind === 'review') {
       await this.executeReview(r, job, settings.dev);
       return;

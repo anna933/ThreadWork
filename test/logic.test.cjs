@@ -478,3 +478,13 @@ test('reviewFixPrompt: свои треды саморевью резолвить
   assert.doesNotMatch(txt, /d3` · Bob · МОЁ/);
   assert.match(txt, /resolved=true/);
 });
+
+test('threadsPrompt: Duo — ответить и резолвить; полный путь worktree', () => {
+  const mr = { projectPath: 'hq/hq', iid: 2, ref: 'hq!2', url: 'u', source_branch: 'a', target_branch: 'b' };
+  const txt = P.threadsPrompt({ key: 'NHQ-2', mr, repo: { name: 'hq', worktree: 'D:\\wt\\nhq-2' }, host: 'git.x', me: 'apavlova', threads: [
+    { id: 'd9', authorName: 'GitLabDuo', authorUsername: 'GitLabDuo', body: 'title may not show', bot: true },
+  ] });
+  assert.match(txt, /d9` · GitLabDuo · замечание GitLab Duo — ответь и резолвь тред/);
+  assert.match(txt, /полный путь `D:\/wt\/nhq-2`/);
+  assert.match(txt, /git push/);
+});

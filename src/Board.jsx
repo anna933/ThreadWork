@@ -385,7 +385,8 @@ export function MrBox({ m, i, go, showBots = true, showHumans = true }) {
   const conflict = m.blockers.some((b) => b.code === 'conflict');
 
   async function giveToClaude() {
-    const list = threads.filter((t) => picked.has(t.id));
+    // замечания Duo помечаем: на них агент отвечает и резолвит тред
+    const list = threads.filter((t) => picked.has(t.id)).map((t) => (a.botOpen.includes(t) ? { ...t, bot: true } : t));
     if (!list.length) return alert('Отметьте замечания для Claude');
     try { const r = await api.devThreads(mrForRunner(m, i.key, i.summary), list); go('dev', { id: r.id }); } catch (e) { alert(e.message); }
   }
