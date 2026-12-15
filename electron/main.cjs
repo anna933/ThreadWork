@@ -83,9 +83,12 @@ function createWindow() {
 
 // ---------- Опрос и уведомления ----------
 let polling = { board: false, reviews: false, feed: false };
+// запрос обновления, пришедший во время обновления, не теряем: повторяем сразу после него
+// (иначе второй апрув подряд оставался «решено, апрувнуть?» до следующего опроса)
+const again = { board: false, reviews: false, feed: false };
 
 async function refreshBoard() {
-  if (polling.board) return;
+  if (polling.board) { again.board = true; return; }
   polling.board = true;
   try {
     const b = await data.loadBoard(runner.agentSecondsByKey());
@@ -101,12 +104,15 @@ async function refreshBoard() {
     store.setState('seenConflicts', [...seen].slice(-1000));
   } catch (e) {
     send('board', { ok: false, error: e.message });
-  } finally { polling.board = false; }
+  } finally {
+    polling.board = false;
+    if (again.board) { again.board = false; setImmediate(refreshBoard); }
+  }
 }
 
 let firstReviews = true;
 async function refreshReviews() {
-  if (polling.reviews) return;
+  if (polling.reviews) { again.reviews = true; return; }
   polling.reviews = true;
   try {
     const r = await data.loadReviews();
@@ -115,12 +121,15 @@ async function refreshReviews() {
     firstReviews = false;
   } catch (e) {
     send('reviews', { ok: false, error: e.message });
-  } finally { polling.reviews = false; }
+  } finally {
+    polling.reviews = false;
+    if (again.reviews) { again.reviews = false; setImmediate(refreshReviews); }
+  }
 }
 
 let firstFeed = true;
 async function refreshFeed() {
-  if (polling.feed) return;
+  if (polling.feed) { again.feed = true; return; }
   polling.feed = true;
   try {
     const f = await data.loadFeed();
@@ -133,7 +142,10 @@ async function refreshFeed() {
     firstFeed = false;
   } catch (e) {
     send('feed', { ok: false, error: e.message });
-  } finally { polling.feed = false; }
+  } finally {
+    polling.feed = false;
+    if (again.feed) { again.feed = false; setImmediate(refreshFeed); }
+  }
 }
 
 // Отчёт к дейлику: проверка раз в минуту; если в 7:00 приложение было закрыто — соберётся при запуске
