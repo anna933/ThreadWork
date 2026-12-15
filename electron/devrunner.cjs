@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, sessionMeta, sessionToLog, isUnder } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, sessionMeta, sessionStats, sessionToLog, isUnder } = require('./logic.cjs');
 const timelog = require('./timelog.cjs');
 
 // /mr-review спрашивает через AskUserQuestion, а в фоне спросить некого — передаём заранее данное разрешение.
@@ -20,6 +20,11 @@ const REVIEW_SYSTEM_PROMPT = [
   'Other reviews may run in parallel in this same clone: if a git command fails because a .lock file exists or another git process is running, wait a few seconds and retry the same command, up to 3 times.',
   'Finish with a short report in Russian: how many findings by severity were posted, the verdict, and the MR link.',
 ].join(' ');
+// Ревью своего MR: worktree ревью оставляем (просьба пользователя) — в нём удобно сразу править
+const REVIEW_SELF_SYSTEM_PROMPT = REVIEW_SYSTEM_PROMPT.replace(
+  'then remove the review worktree (the "Remove worktree" option) without asking.',
+  'and KEEP the review worktree - do NOT remove it (this is a review of the user\'s own MR; choose the option that keeps the worktree) and give its path in the final report.',
+);
 // Сборка и тесты .NET Framework из skill threadwork-develop (MSBuild, vstest) — добавляются к разрешённым командам разработки
 const DEV_EXTRA_TOOLS = 'Bash(MSBuild.exe:*) Bash(msbuild:*) Bash(vstest.console.exe:*) Bash(nuget:*) Bash(cd:*) Bash(ls:*) Bash(cat:*)';
 
@@ -111,6 +116,15 @@ class DevRunner extends EventEmitter {
     for (const r of store.getState('runs', [])) {
       if (ACTIVE.includes(r.status) || r.status === 'queued') r.status = 'interrupted';
       r.pending = null;
+      // подключённые раньше сессии: контекст, стоимость и время берём из файла сессии, если их ещё нет
+      if (r.imported?.file && !r.context && fs.existsSync(r.imported.file)) {
+        try {
+          const st = sessionStats(fs.readFileSync(r.imported.file, 'utf8'));
+          if (st.context) r.context = { ...st.context, tag: '', at: Date.now() };
+          if (!r.costUsd) r.costUsd = st.costUsd;
+          if (!r.agentMs) r.agentMs = st.agentMs;
+        } catch { /* не критично */ }
+      }
       this.runs.set(r.id, r);
     }
   }
@@ -451,6 +465,12 @@ class DevRunner extends EventEmitter {
     r.dir = meta.cwd;
     r.status = 'done';
     r.log = sessionToLog(text, MAX_LOG - 1);
+    // сведения о сессии до подключения: контекст, стоимость, время агента
+    const st = sessionStats(text);
+    if (st.context) r.context = { ...st.context, tag: '', at: Date.now() };
+    r.costUsd = st.costUsd;
+    r.agentMs = st.agentMs;
+    r.imported.costBefore = st.costUsd;
     this.log(r, { kind: 'info', text: `Подключена сессия Claude Code ${sessionId} (${meta.cwd}${meta.gitBranch ? `, ветка ${meta.gitBranch}` : ''}). Дальше — пиши здесь; в старом окне её не продолжай.` });
     store.setState('runs', this.list());
     return this.summary(r);
@@ -598,7 +618,7 @@ class DevRunner extends EventEmitter {
         try {
           out = await this.spawnClaude(r, assets.prompt, dev, false, {
             // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
-            cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
+            cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : r.self ? REVIEW_SELF_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
             allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '',
             addDirs: [assets.dir], tag: mr.ref, track,
           });
@@ -621,7 +641,8 @@ class DevRunner extends EventEmitter {
         } finally {
           try { rmForce(assets.dir); } catch { /* не критично */ }
           // временный клон оставляем, пока ждём решения по замечаниям — сессия живёт в нём
-          if (target.cleanup && !pending) {
+          // временный клон тоже оставляем после ревью своего MR
+          if (target.cleanup && !pending && !r.self) {
             try { target.cleanup(); this.log(r, { kind: 'info', text: `[${mr.ref}] временный клон удалён` }); }
             catch (e) { this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось удалить временный клон — ${e.message}` }); }
           }
@@ -795,6 +816,7 @@ class DevRunner extends EventEmitter {
     // сессии Claude ищутся по пути папки: если временный клон ревью уже удалён, пустая папка с тем же путём позволит продолжить
     if (resume && r.sessionId && cwd && !fs.existsSync(cwd)) { try { fs.mkdirSync(cwd, { recursive: true }); } catch { /* ignore */ } }
     if (!resume && !opts.tag) r.context = null; // новая сессия — контекст с нуля
+    if (!opts.tag || !r.agents) r.agents = { running: {}, finished: 0 };
     r.cwd = cwd; // для продолжения сессии и терминала: сессии Claude привязаны к папке
     this.log(r, { kind: 'info', text: `Claude Code ${resume ? 'продолжает сессию' : 'стартует'} (${mode})` });
 
@@ -805,6 +827,7 @@ class DevRunner extends EventEmitter {
       // у одного запуска может быть несколько процессов (параллельное ревью)
       if (!this.procs.has(r.id)) this.procs.set(r.id, new Set());
       this.procs.get(r.id).add(child);
+      r.procCount = this.procs.get(r.id).size; // сколько процессов Claude идёт (параллельное ревью — по одному на MR)
       const tag = opts.tag ? `[${opts.tag}] ` : '';
       r.status = 'running';
       const started = Date.now();
@@ -829,6 +852,9 @@ class DevRunner extends EventEmitter {
             clock.onEvent(ev);
             // заполнение контекста — одной сессии (у параллельного ревью их несколько: считаем первую)
             if (!tag || !r.context?.tag || r.context.tag === tag) r.context = { ...updateContext(r.context, ev), tag, at: Date.now() };
+            // агенты сессии (субагенты Claude): кто сейчас работает и сколько уже закончили
+            const ag = updateAgents(r.agents, ev);
+            if (ag.finished !== (r.agents?.finished || 0) || Object.keys(ag.running).length !== Object.keys(r.agents?.running || {}).length || ev.parent_tool_use_id) { r.agents = ag; this.touch(r); } else r.agents = ag;
           } catch { /* не JSON */ }
           for (const e of parseStreamLine(line)) {
             if (e.kind === 'init') { r.sessionId = e.sessionId; if (opts.track) opts.track.sessionId = e.sessionId; }
@@ -852,7 +878,10 @@ class DevRunner extends EventEmitter {
       child.on('close', (code) => {
         const set = this.procs.get(r.id);
         if (set) { set.delete(child); if (!set.size) this.procs.delete(r.id); }
+        r.procCount = this.procs.get(r.id)?.size || 0;
         r.agentMs = (r.agentMs || 0) + (Date.now() - started);
+        // процесс Claude закончился — его агенты больше не работают
+        if (r.agents && !(this.procs.get(r.id)?.size)) r.agents = { running: {}, finished: r.agents.finished || 0 };
         try { timelog.addAll(r.key, clock.finish(), started); } catch { /* учёт времени не мешает работе */ }
         resolve({ result, code, errBuf, stopped: !!r.stopRequested });
       });

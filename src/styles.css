@@ -240,3 +240,11 @@ button.chip { border: none; cursor: pointer; }
 .ccrow { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
 .ccprompt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cckey { width: 110px; }
+
+/* агенты сессии над полем ввода */
+.agentlist { padding: 6px 14px 0; border-top: 1px solid var(--border); background: var(--surface); }
+.agentrow { padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agentrow .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: agentpulse 1.4s ease-in-out infinite; }
+@keyframes agentpulse { 50% { opacity: .35; } }
+.limitsbar-wrap .limitsbar { border-top: none; }
+.limitsbar-wrap { border-top: 1px solid var(--border); }

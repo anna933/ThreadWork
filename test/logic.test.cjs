@@ -432,3 +432,36 @@ test('sessionMeta / sessionIssueKey / sessionToLog: файл сессии Claude
   assert.ok(L.isUnder('d:/Source/Repos/SalesCentral/master', ['D:\\source\\repos\\SalesCentral']));
   assert.ok(!L.isUnder('D:\\source\\repos\\SalesCentralX', ['D:\\source\\repos\\SalesCentral']));
 });
+
+test('sessionStats: контекст, стоимость и время из файла сессии; окно 1M при контексте больше 200k', () => {
+  const text = [
+    JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', usage: { input_tokens: 2, cache_read_input_tokens: 500000, output_tokens: 1000 } } }),
+    JSON.stringify({ type: 'assistant', isSidechain: true, message: { usage: { input_tokens: 900000 } } }),
+    JSON.stringify({ type: 'cost-state', totalCostUSD: 12.5, totalAPIDuration: 60000, totalToolDuration: 30000 }),
+  ].join('\n');
+  const st = L.sessionStats(text);
+  assert.equal(st.context.tokens, 501002);
+  assert.equal(st.context.window, 1000000);
+  assert.equal(st.context.model, 'claude-opus-5-5');
+  assert.equal(st.costUsd, 12.5);
+  assert.equal(st.agentMs, 90000);
+  assert.equal(L.sessionStats('').context, null);
+});
+
+test('updateAgents: обычный и фоновый агент, действия внутри агента', () => {
+  let a = L.updateAgents(null, { type: 'assistant', message: { content: [
+    { type: 'tool_use', id: 't1', name: 'Agent', input: { description: 'Review hq!971', subagent_type: 'general-purpose', run_in_background: true } },
+    { type: 'tool_use', id: 't2', name: 'Task', input: { description: 'Find usages', subagent_type: 'Explore' } },
+  ] } }, 1000);
+  assert.equal(Object.keys(a.running).length, 2);
+  a = L.updateAgents(a, { type: 'assistant', parent_tool_use_id: 't2', message: { content: [{ type: 'tool_use', name: 'Grep', input: { pattern: 'Foo' } }] } });
+  assert.match(a.running.t2.last, /Foo/);
+  a = L.updateAgents(a, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'Async agent launched successfully.' }] }] } });
+  assert.equal(a.running.t1.bg, true);
+  a = L.updateAgents(a, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: 'found 3' }] } });
+  assert.deepEqual(Object.keys(a.running), ['t1']);
+  assert.equal(a.finished, 1);
+  a = L.updateAgents(a, { type: 'user', message: { content: '<task-notification>\n<task-id>x</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n</task-notification>' } });
+  assert.equal(Object.keys(a.running).length, 0);
+  assert.equal(a.finished, 2);
+});

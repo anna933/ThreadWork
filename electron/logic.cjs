@@ -311,8 +311,9 @@ function updateContext(prev, ev) {
     if (ev.type === 'system' && ev.subtype === 'init' && ev.model) {
       c.model = ev.model;
       if (!c.window) c.window = /\[1m\]/i.test(ev.model) ? 1000000 : 200000;
-    } else if (ev.type === 'assistant' && !ev.parent_tool_use_id && ev.message?.usage) {
+    } else if (ev.type === 'assistant' && !ev.parent_tool_use_id && !ev.isSidechain && ev.message?.usage) {
       const u = ev.message.usage;
+      if (!c.model && ev.message.model) c.model = ev.message.model;
       const t = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
       if (t > 0) c.tokens = t;
     } else if (ev.type === 'result' && ev.modelUsage && typeof ev.modelUsage === 'object') {
@@ -321,8 +322,74 @@ function updateContext(prev, ev) {
     }
   }
   if (!c.window) c.window = 200000;
+  // окно не сообщили, а контекст больше 200k — значит, модель с окном 1M
+  if (c.tokens > c.window) c.window = 1000000;
   c.pct = c.tokens ? Math.min(100, Math.round((c.tokens / c.window) * 100)) : 0;
   return c;
+}
+
+const AGENT_TOOLS = new Set(['Agent', 'Task']);
+const textOf = (content) => (typeof content === 'string' ? content
+  : Array.isArray(content) ? content.map((c) => (typeof c === 'string' ? c : c?.text || '')).join('\n') : '');
+
+/**
+ * Агенты (субагенты) сессии по событиям stream-json, как в Claude Code:
+ * старт — tool_use Agent/Task основного агента; обычный заканчивается своим tool_result,
+ * фоновый («Async agent launched») — уведомлением <task-notification> с его <tool-use-id>.
+ * → { running: { [toolUseId]: { desc, type, bg, startedAt, last } }, finished }
+ */
+function updateAgents(prev, ev, now = Date.now()) {
+  const st = { running: { ...(prev?.running || {}) }, finished: prev?.finished || 0 };
+  if (!ev || typeof ev !== 'object') return st;
+  const content = ev.message?.content;
+  if (ev.type === 'assistant' && Array.isArray(content)) {
+    for (const c of content) {
+      if (c.type !== 'tool_use') continue;
+      if (!ev.parent_tool_use_id && AGENT_TOOLS.has(c.name)) {
+        st.running[c.id] = { desc: String(c.input?.description || c.input?.subagent_type || 'агент').slice(0, 120), type: c.input?.subagent_type || '', bg: false, startedAt: now, last: '' };
+      } else if (ev.parent_tool_use_id && st.running[ev.parent_tool_use_id]) {
+        // действие внутри агента — последнее показываем рядом с ним
+        st.running[ev.parent_tool_use_id] = { ...st.running[ev.parent_tool_use_id], last: describeTool(c.name, c.input).slice(0, 140) };
+      }
+    }
+  } else if (ev.type === 'user') {
+    const parts = Array.isArray(content) ? content : [{ type: 'text', text: content }];
+    for (const c of parts) {
+      if (c?.type === 'tool_result' && st.running[c.tool_use_id]) {
+        if (/Async agent launched/i.test(textOf(c.content))) st.running[c.tool_use_id] = { ...st.running[c.tool_use_id], bg: true };
+        else { delete st.running[c.tool_use_id]; st.finished++; }
+      }
+      const t = c?.type === 'text' ? String(c.text || '') : '';
+      if (t.includes('<task-notification>')) {
+        const id = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(t)?.[1]?.trim();
+        const status = /<status>([^<]+)<\/status>/.exec(t)?.[1]?.trim() || '';
+        if (id && st.running[id] && !/running/i.test(status)) { delete st.running[id]; st.finished++; }
+      }
+    }
+  }
+  return st;
+}
+
+/**
+ * Сведения о сессии Claude Code из её файла: заполнение контекста (по последнему ответу основного агента),
+ * стоимость и время работы (последняя запись cost-state).
+ */
+function sessionStats(text) {
+  let context = null;
+  let costUsd = 0;
+  let agentMs = 0;
+  for (const line of String(text || '').split('\n')) {
+    if (line.includes('"type":"cost-state"')) {
+      try {
+        const ev = JSON.parse(line);
+        costUsd = ev.totalCostUSD || costUsd;
+        agentMs = (ev.totalAPIDuration || 0) + (ev.totalToolDuration || 0) || agentMs;
+      } catch { /* ignore */ }
+    } else if (line.includes('"type":"assistant"') && line.includes('"usage"')) {
+      try { context = updateContext(context, JSON.parse(line)); } catch { /* ignore */ }
+    }
+  }
+  return { context: context?.tokens ? context : null, costUsd, agentMs };
 }
 
 /** Текст сообщения Claude Code без служебных вставок (<system-reminder>, команды, вывод команд). */
@@ -759,7 +826,7 @@ function matchClaudeAttribute(attrs) {
 module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
   pickInProgress,

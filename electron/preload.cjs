@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   checkGitlab: call('check:gitlab'),
   checkTempo: call('check:tempo'),
   timeList: call('time:list'),
+  timeOwners: call('time:owners'),
   timeLog: call('time:log'),
   timeRemove: call('time:remove'),
   onTime: on('time'),

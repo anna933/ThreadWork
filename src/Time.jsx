@@ -16,7 +16,20 @@ const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60 ? `${m % 60}
  * Всё уходит в Tempo с типом «Claude AI …» — не в обычный ворклог Jira.
  * agentSeconds — общее время агента по задаче (подсказка для ручной записи, если учёта по видам ещё не было).
  */
+/** Задачи, по которым агент сейчас работает: их время ещё допишется — не списываем по умолчанию. */
+function useBusyKeys() {
+  const [runs, setRuns] = useState([]);
+  useEffect(() => {
+    api.devList().then(setRuns).catch(() => {});
+    const off1 = api.onDevUpdate((r) => setRuns((l) => [r, ...l.filter((x) => x.id !== r.id)]));
+    const off2 = api.onDevRemoved((id) => setRuns((l) => l.filter((x) => x.id !== id)));
+    return () => { off1?.(); off2?.(); };
+  }, []);
+  return new Set(runs.filter((r) => ['running', 'preparing', 'queued'].includes(r.status)).map((r) => r.key));
+}
+
 export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
+  const busyKeys = useBusyKeys();
   const [data, setData] = useState(null);
   const [mins, setMins] = useState({}); // id → минуты (правка)
   const [open, setOpen] = useState(false);
@@ -28,6 +41,7 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
     api.timeList().then(setData);
     return api.onTime(setData);
   }, []);
+
   useEffect(() => { setMins({}); setOpen(false); setMsg(null); }, [issueKey]);
   if (!data) return null;
 
@@ -76,6 +90,7 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
             })));
             setMins({});
           }}>{busy ? 'Списываю…' : `Списать в Tempo (${pending.reduce((n, p) => n + (Number(minOf(p)) || 0), 0)} мин)`}</button>
+          {busyKeys.has(issueKey) && <div className="xs warn">агент по задаче ещё работает — время допишется, когда он закончит; лучше списать после</div>}
         </>
       ) : <div className="xs muted">Несписанного времени Claude по задаче нет{logged.length ? ` · уже списано ${Math.round(logged.reduce((n, l) => n + l.seconds, 0) / 60)} мин` : ''}</div>}
 
@@ -103,7 +118,16 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
   );
 }
 
+/** Моя задача (я исполнитель в Jira) или чужая — чтобы было видно, куда списываю время. */
+function OwnerTag({ o }) {
+  if (!o) return null;
+  return o.mine
+    ? <span className="xs ok" title="Ты исполнитель задачи в Jira"> моя</span>
+    : <span className="xs warn" title={o.summary || ''}> чужая{o.assignee ? ` · ${o.assignee}` : ' · без исполнителя'}</span>;
+}
+
 export default function Time({ go }) {
+  const busyKeys = useBusyKeys();
   const [data, setData] = useState(null);
   const [edits, setEdits] = useState({}); // id → { on, minutes, description }
   const [busy, setBusy] = useState(false);
@@ -115,6 +139,19 @@ export default function Time({ go }) {
     return api.onTime(setData);
   }, []);
 
+  // исполнитель задач из Jira: для несписанного, уже списанного и введённой вручную
+  const [owners, setOwners] = useState({});
+  const manualKey = manual.key.trim().toUpperCase();
+  const keysWanted = data ? [...new Set([...data.pending.map((p) => p.key), ...data.logged.slice(0, 40).map((l) => l.key), ...(/^[A-Z][A-Z0-9]+-\d+$/.test(manualKey) ? [manualKey] : [])])] : [];
+  const missing = keysWanted.filter((k) => !(k in owners)).join(',');
+  useEffect(() => {
+    if (!missing) return;
+    const t = setTimeout(() => {
+      api.timeOwners(missing.split(',')).then((o) => setOwners((x) => ({ ...x, ...Object.fromEntries(missing.split(',').map((k) => [k, o[k] || null])), ...o }))).catch(() => {});
+    }, 400);
+    return () => clearTimeout(t);
+  }, [missing]);
+
   if (!data) return <div className="empty">Загружаю…</div>;
 
   // значение строки: правка человека поверх накопленного (минуты округляются вверх только с 30 секунд)
@@ -122,7 +159,8 @@ export default function Time({ go }) {
     const auto = Math.round(p.ms / 60000);
     const e = edits[p.id] || {};
     return {
-      on: e.on ?? auto >= 1,
+      // пока агент по задаче работает, строку не отмечаем: время ещё растёт (отметить можно вручную)
+      on: e.on ?? (auto >= 1 && !busyKeys.has(p.key)),
       minutes: e.minutes ?? String(auto),
       description: e.description ?? `${label(p.activity)} (ThreadWork)`,
       auto,
@@ -181,7 +219,7 @@ export default function Time({ go }) {
                 return (
                   <tr key={p.id} className={v.on ? '' : 'off'}>
                     <td><input type="checkbox" checked={v.on} onChange={(e) => edit(p.id, { on: e.target.checked })} /></td>
-                    <td><Chip tone="acc" onClick={() => go('board', { key: p.key })}>{p.key}</Chip></td>
+                    <td><Chip tone="acc" onClick={() => go('board', { key: p.key })}>{p.key}</Chip><OwnerTag o={owners[p.key]} />{busyKeys.has(p.key) && <div className="xs warn">агент ещё работает</div>}</td>
                     <td className="small">{p.date}</td>
                     <td className="small">{label(p.activity)}</td>
                     <td>
@@ -206,7 +244,7 @@ export default function Time({ go }) {
 
         <h4 style={{ marginTop: 28 }}>Добавить вручную</h4>
         <div className="manualrow">
-          <input placeholder="NHQ-1234" style={{ width: 110 }} value={manual.key} onChange={(e) => setManual({ ...manual, key: e.target.value })} />
+          <span><input placeholder="NHQ-1234" style={{ width: 110 }} value={manual.key} onChange={(e) => setManual({ ...manual, key: e.target.value })} /><OwnerTag o={owners[manualKey]} /></span>
           <select value={manual.activity} onChange={(e) => setManual({ ...manual, activity: e.target.value })}>
             {KINDS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
           </select>
@@ -223,7 +261,7 @@ export default function Time({ go }) {
               <tbody>
                 {data.logged.slice(0, 40).map((l, i) => (
                   <tr key={i}>
-                    <td><Chip tone="acc" onClick={() => go('board', { key: l.key })}>{l.key}</Chip></td>
+                    <td><Chip tone="acc" onClick={() => go('board', { key: l.key })}>{l.key}</Chip><OwnerTag o={owners[l.key]} /></td>
                     <td className="small">{l.date}</td>
                     <td className="small">{label(l.activity)}</td>
                     <td className="small">{fmtMin(Math.round(l.seconds / 60))}</td>

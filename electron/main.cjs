@@ -216,6 +216,21 @@ function registerIpc() {
 
   // Время Claude → Tempo: накопленное по запускам и ручные записи; списывается только по кнопке
   handle('time:list', () => timelog.list());
+  // чья задача: исполнитель в Jira — я или нет (на вкладке «Время» видно, в свою ли задачу списываю)
+  handle('time:owners', async (keys) => {
+    const list = [...new Set((keys || []).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k)))].slice(0, 200);
+    if (!list.length) return {};
+    const me = await jira.myself();
+    // JQL падает целиком, если хоть одного ключа нет (удалена, нет доступа) — тогда по одному
+    const issues = await jira.searchJql(`key in (${list.join(',')})`, 200)
+      .catch(() => Promise.all(list.map((k) => jira.searchJql(`key = ${k}`, 1).catch(() => []))).then((x) => x.flat()));
+    const out = {};
+    for (const i of issues) {
+      const a = i.fields?.assignee;
+      out[i.key] = { mine: !!a && a.accountId === me.accountId, assignee: a?.displayName || '', summary: i.fields?.summary || '' };
+    }
+    return out;
+  });
   handle('time:remove', (ids) => { timelog.remove(ids || []); return timelog.list(); });
   handle('time:log', async (items) => {
     const me = await jira.myself();

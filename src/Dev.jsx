@@ -234,7 +234,7 @@ function RunDetail({ run }) {
         <ApprovalAsks run={run} />
         {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…</div>}
       </div>
-      <LimitsBar context={run.context} />
+      <LimitsBar context={run.context} agents={run.agents} procCount={run.procCount} />
       <div className="composer">
         <textarea placeholder={!run.sessionId ? 'Сессии ещё нет' : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка)'}
           value={msg} onChange={(e) => setMsg(e.target.value)}
