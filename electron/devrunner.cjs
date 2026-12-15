@@ -88,6 +88,17 @@ function statusOf(out) {
 }
 const gitOk = (cwd, args) => git(cwd, args).then(() => true, () => false);
 
+/** Папка worktree, где ветка уже открыта (git worktree list), или null. */
+async function worktreeOf(repoPath, branch) {
+  const out = await git(repoPath, ['worktree', 'list', '--porcelain']).catch(() => '');
+  let cur = null;
+  for (const line of String(out).split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) cur = line.slice(9).trim();
+    else if (line === `branch refs/heads/${branch}` && cur && fs.existsSync(cur)) return cur;
+  }
+  return null;
+}
+
 /**
  * Рабочее место агента = задача + линия (hq/dev): папка worktreesDir/KEY-line с подпапкой на каждый репозиторий.
  * Все запуски по этой задаче и линии (разработка, конфликт, замечания, уточнения) идут в одной сессии Claude.
@@ -169,7 +180,7 @@ class DevRunner extends EventEmitter {
    */
   startTask(key, lines, repoNames, summary, opts = {}) {
     return lines.map((line) => {
-      const r = this.ensureRun(key, line, summary);
+      const r = this.runFor(key, line, summary);
       if (opts.model !== undefined) r.model = opts.model || '';
       return this.enqueue(r, { kind: 'task', repoNames, model: opts.model, answers: opts.answers || '' },
         `Разработка задачи (${line}): ${repoNames.join(', ')}${opts.model ? ` · модель ${opts.model}` : ''}`);
@@ -177,10 +188,20 @@ class DevRunner extends EventEmitter {
   }
 
   /** Разрешить конфликт MR с целевой веткой. mr: { key, ref, projectPath, source_branch, target_branch } */
+  /**
+   * Запуск задачи для работы по MR (конфликт, замечания): если к задаче подключена сессия Claude Code —
+   * продолжаем её (там весь контекст), иначе обычный запуск key@line.
+   */
+  runFor(key, line, summary) {
+    const imported = [...this.runs.values()].filter((x) => x.key === key && x.imported && x.sessionId)
+      .sort((a, b) => (b.imported.at || 0) - (a.imported.at || 0))[0];
+    return imported || this.ensureRun(key, line, summary);
+  }
+
   resolveConflict(mr) {
     const { project, repo } = this.repoForMr(mr);
     const line = lineForTarget(repo, mr.target_branch);
-    return this.enqueue(this.ensureRun(mr.key, line, mr.summary), { kind: 'conflict', mr, repoName: repo.name, project },
+    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'conflict', mr, repoName: repo.name, project },
       `Разрешить конфликт ${mr.ref} с ${mr.target_branch}`);
   }
 
@@ -188,7 +209,7 @@ class DevRunner extends EventEmitter {
   fixThreads(mr, threads) {
     const { repo } = this.repoForMr(mr);
     const line = lineForTarget(repo, mr.target_branch);
-    return this.enqueue(this.ensureRun(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name },
+    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name },
       `Исправить ${threads.length} замечани${threads.length === 1 ? 'е' : 'й'} в ${mr.ref}`);
   }
 
@@ -705,14 +726,26 @@ class DevRunner extends EventEmitter {
   }
 
   async ensureRepo(r, repo, { branch, base, mode }) {
-    const wt = path.join(r.dir, repo.name);
+    // у подключённой сессии r.dir — её папка (чужой worktree): свои worktree кладём в обычную папку ThreadWork
+    const root = r.imported ? path.join(store.getSettings().dev.worktreesDir, `${r.key}-${r.line}`) : r.dir;
+    let wt = path.join(root, repo.name);
     const known = r.repos.find((x) => x.name === repo.name);
-    if (known && fs.existsSync(path.join(wt, '.git'))) {
+    if (known && known.branch === branch && fs.existsSync(path.join(known.worktree, '.git'))) {
       known.base = base || known.base;
       return known;
     }
     const repoPath = await this.resolveRepoPath(repo);
-    fs.mkdirSync(r.dir, { recursive: true });
+    // ветка уже открыта в другом worktree этого репозитория (Claude Code, прошлый запуск) — работаем там, а не падаем
+    const existing = await worktreeOf(repoPath, branch);
+    if (existing && path.resolve(existing) !== path.resolve(wt)) {
+      const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: existing, branch, base, testCommand: repo.testCommand, shared: true };
+      r.repos = r.repos.filter((x) => x.name !== repo.name).concat(entry);
+      this.log(r, { kind: 'info', text: `${repo.name}: ветка ${branch} уже открыта в ${existing} — работаю там (этот worktree ThreadWork не удаляет)` });
+      await git(existing, ['fetch', 'origin', base]).catch(() => {});
+      if (!r.imported) fs.mkdirSync(root, { recursive: true }); // рабочая папка запуска (cwd Claude) должна существовать
+      return entry;
+    }
+    fs.mkdirSync(root, { recursive: true });
     this.log(r, { kind: 'info', text: `${repo.name}: git fetch${repoPath !== repo.path ? ` (${repoPath})` : ''}` });
     await git(repoPath, ['fetch', 'origin', base]);
 
@@ -931,7 +964,8 @@ class DevRunner extends EventEmitter {
     if (!r) return;
     if (ACTIVE.includes(r.status)) throw new Error('Сначала остановите агента');
     for (const repo of r.repos) {
-      if (fs.existsSync(repo.worktree)) await git(repo.repoPath, ['worktree', 'remove', '--force', repo.worktree]).catch(() => {});
+      // чужой worktree (ветка была открыта в Claude Code / другом месте) не трогаем
+      if (!repo.shared && fs.existsSync(repo.worktree)) await git(repo.repoPath, ['worktree', 'remove', '--force', repo.worktree]).catch(() => {});
     }
     // Пустую папку задачи убираем только внутри папки worktree (у ревью r.dir нет — там корень клона)
     const root = path.resolve(store.getSettings().dev.worktreesDir);
