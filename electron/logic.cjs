@@ -925,6 +925,41 @@ function matchClaudeAttribute(attrs) {
 }
 
 
+/** Значения атрибутов ворклога Tempo: в ответе GET это { values: [{ key, value }] }, в теле POST/PUT — массив. */
+function worklogAttrs(w) {
+  const a = w?.attributes;
+  return Array.isArray(a) ? a : (a?.values || []);
+}
+
+/**
+ * Свой ворклог в той же задаче за ту же дату с тем же видом работы (значением атрибута) —
+ * к нему дописывается время вместо новой записи. Другой вид работы или без атрибута не подходит.
+ */
+function findMergeableWorklog(worklogs, { issueId, accountId, date, attrKey, value }) {
+  return (worklogs || []).find((w) =>
+    String(w.issue?.id ?? w.issueId) === String(issueId)
+    && (w.author?.accountId ?? w.authorAccountId) === accountId
+    && w.startDate === date
+    && worklogAttrs(w).some((a) => a.key === attrKey && a.value === value)) || null;
+}
+
+/** Тело PUT /worklogs/{id}: прежняя запись + добавленные секунды; комментарий дописывается, если новый. */
+function mergedWorklogBody(w, { seconds, description }) {
+  const add = Math.round(seconds);
+  const old = String(w.description || '').trim();
+  const extra = String(description || '').trim();
+  const body = {
+    issueId: Number(w.issue?.id ?? w.issueId), authorAccountId: w.author?.accountId ?? w.authorAccountId,
+    timeSpentSeconds: (Number(w.timeSpentSeconds) || 0) + add,
+    startDate: w.startDate, startTime: w.startTime || '09:00:00',
+    description: !extra || old.includes(extra) ? old : (old ? old + '\n' + extra : extra),
+    attributes: worklogAttrs(w).map(({ key, value }) => ({ key, value })),
+  };
+  // оплачиваемое время трогаем, только если оно у записи отличалось от потраченного
+  if (w.billableSeconds != null && Number(w.billableSeconds) !== Number(w.timeSpentSeconds)) body.billableSeconds = Number(w.billableSeconds) + add;
+  return body;
+}
+
 /** Имя вложения для диска: без путей и запрещённых в Windows символов, не длиннее 120. */
 function safeFileName(name, fallback = 'file') {
   let n = String(name || '').split(/[\\/]/).pop().replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
@@ -945,7 +980,7 @@ function withAttachments(message, paths) {
 module.exports = {
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
-  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
+  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
