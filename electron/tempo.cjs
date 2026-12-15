@@ -1,7 +1,7 @@
 // Tempo Timesheets REST API v4: списание времени с атрибутом вида работы («Claude AI Development» и т. п.).
 // Токен — Tempo → Settings → API integration; хранится зашифрованным (safeStorage), как токен Jira.
 const store = require('./store.cjs');
-const { matchClaudeAttribute } = require('./logic.cjs');
+const { matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody } = require('./logic.cjs');
 
 function cfg() {
   const token = store.getSecret('tempoToken');
@@ -43,11 +43,22 @@ async function check() {
   return `атрибут «${m.name || m.key}»: найдено ${4 - m.missing.length} из 4${m.missing.length ? ` (нет: ${m.missing.join(', ')})` : ''}`;
 }
 
-/** Создать ворклог в Tempo. activity — research | review | development | testing. */
+/**
+ * Списать время в Tempo. activity — research | review | development | testing.
+ * Если за эту дату в задаче уже есть своя запись с тем же видом работы — время дописывается в неё (merged: true).
+ */
 async function addWorklog({ issueId, accountId, seconds, date, startTime, description, activity }) {
   const m = await claudeAttribute();
   const value = m.values[activity];
   if (!value) throw new Error(`В атрибуте Tempo «${m.name || m.key}» нет значения для «${activity}»`);
+  // своя запись в этой задаче за эту дату с тем же видом работы — дописываем время в неё
+  const q = new URLSearchParams({ issueId: String(Number(issueId)), from: date, to: date, limit: '1000' });
+  const existing = await request(`/worklogs?${q}`);
+  const same = findMergeableWorklog(existing?.results || [], { issueId, accountId, date, attrKey: m.key, value });
+  if (same) {
+    const w = await request(`/worklogs/${same.tempoWorklogId}`, { method: 'PUT', body: mergedWorklogBody(same, { seconds, description }) });
+    return { ...(w || {}), tempoWorklogId: w?.tempoWorklogId || same.tempoWorklogId, merged: true };
+  }
   return request('/worklogs', {
     method: 'POST',
     body: {

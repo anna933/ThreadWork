@@ -400,6 +400,27 @@ test('matchClaudeAttribute: значения Claude AI в атрибуте Tempo
   assert.equal(L.matchClaudeAttribute([{ key: 'x', type: 'STATIC_LIST', values: ['Research'] }]), null);
 });
 
+test('findMergeableWorklog / mergedWorklogBody: дописать время в свою запись за дату с тем же видом работы', () => {
+  const dev = { values: [{ key: '_Activity_', value: 'ClaudeAIDevelopment' }] };
+  const w = (id, o = {}) => ({ tempoWorklogId: id, issue: { id: 101 }, author: { accountId: 'me' }, startDate: '2026-12-16', startTime: '10:00:00',
+    timeSpentSeconds: 1800, billableSeconds: 1800, description: 'ревью', attributes: dev, ...o });
+  const q = { issueId: '101', accountId: 'me', date: '2026-12-16', attrKey: '_Activity_', value: 'ClaudeAIDevelopment' };
+  const list = [
+    w(1, { attributes: { values: [{ key: '_Activity_', value: 'ClaudeAITesting' }] } }), // другой вид работы
+    w(2, { startDate: '2026-12-15' }), // другая дата
+    w(3, { author: { accountId: 'other' } }), // чужая запись
+    w(4, { attributes: { values: [] } }), // без вида работы
+    w(5),
+  ];
+  assert.equal(L.findMergeableWorklog(list, q).tempoWorklogId, 5);
+  assert.equal(L.findMergeableWorklog(list.slice(0, 4), q), null);
+  const b = L.mergedWorklogBody(w(5, { attributes: { values: [...dev.values, { key: '_Other_', value: 'x' }] } }), { seconds: 600, description: 'тесты' });
+  assert.deepEqual(b, { issueId: 101, authorAccountId: 'me', timeSpentSeconds: 2400, startDate: '2026-12-16', startTime: '10:00:00',
+    description: 'ревью\nтесты', attributes: [{ key: '_Activity_', value: 'ClaudeAIDevelopment' }, { key: '_Other_', value: 'x' }] });
+  assert.equal(L.mergedWorklogBody(w(5), { seconds: 60, description: 'ревью' }).description, 'ревью'); // тот же комментарий не дублируется
+  assert.equal(L.mergedWorklogBody(w(5, { billableSeconds: 0 }), { seconds: 60 }).billableSeconds, 60);
+});
+
 test('updateContext: заполнение контекста по usage основного агента и окну из result', () => {
   let c = L.updateContext(null, { type: 'system', subtype: 'init', model: 'claude-opus-5-5' });
   assert.equal(c.window, 200000);
