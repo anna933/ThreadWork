@@ -580,3 +580,30 @@ test('reviewFixPrompt: conflict in a submodule MR asks to move the parent pointe
   assert.match(p, /git merge origin\/main/);
   assert.match(p, /сабмодуль `hq`/);
 });
+
+test('reviewWorktreePath: папка из настроек, проект и номер MR в имени; пусто — как велит /mr-review', () => {
+  assert.equal(L.reviewWorktreePath('D:\\wt\\review\\', { projectPath: 'hq/hq.tests', iid: 42 }), 'D:/wt/review/mr-review-hq_hq.tests-42');
+  assert.equal(L.reviewWorktreePath('', { projectPath: 'hq/hq', iid: 1 }), '');
+  assert.equal(L.reviewWorktreePath('  ', { projectPath: 'hq/hq', iid: 1 }), '');
+  assert.equal(L.reviewWorktreePath('D:/wt', { projectPath: 'hq/hq' }), '');
+});
+
+test('reviewWorktreeSection: путь вместо .claude/worktrees; без папки — ничего', () => {
+  assert.equal(P.reviewWorktreeSection(''), '');
+  const t = P.reviewWorktreeSection('D:/wt/mr-review-hq_hq-7');
+  assert.match(t, /git worktree add --detach D:\/wt\/mr-review-hq_hq-7 origin\/<source_branch>/);
+  assert.match(t, /INSTEAD of `\.claude\/worktrees\/mr-review-<mrid>`/);
+});
+
+test('devWorktreePath: в папке задач или внутри клона', () => {
+  assert.equal(L.devWorktreePath({ root: 'D:\\wt\\NHQ-1-hq', repoName: 'hq', repoPath: 'D:\\src\\SC', key: 'NHQ-1', line: 'hq' }), 'D:/wt/NHQ-1-hq/hq');
+  assert.equal(L.devWorktreePath({ inClone: true, root: 'D:\\wt\\NHQ-1-hq', repoName: 'hq.tests', repoPath: 'D:\\src\\SC\\master\\hq.tests\\', key: 'NHQ-1', line: 'hq' }), 'D:/src/SC/master/hq.tests/.claude/worktrees/NHQ-1-hq');
+});
+
+test('промпты дают полный путь worktree, если он известен', () => {
+  const issue = { key: 'NHQ-1', fields: { summary: 'Fix it' } };
+  const t = P.taskPrompt({ issue, line: 'hq', repos: [{ name: 'hq', gitlab: 'hq/hq', branch: 'b', base: 'hq', worktree: 'D:\\src\\SC\\.claude\\worktrees\\NHQ-1-hq' }], dev: {} });
+  assert.match(t, /`hq` — `D:\/src\/SC\/\.claude\/worktrees\/NHQ-1-hq`/);
+  const th = P.threadsPrompt({ key: 'NHQ-1', mr: { ref: 'hq!1', source_branch: 'b' }, repo: { name: 'hq', worktree: 'D:/x/hq' }, threads: [] });
+  assert.match(th, /worktree `D:\/x\/hq`/);
+});

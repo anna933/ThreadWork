@@ -529,6 +529,27 @@ function isUnder(p, roots) {
   return x !== '' && (roots || []).some((r) => { const n = norm(r); return n && (x === n || x.startsWith(n + '/')); });
 }
 
+/**
+ * Путь worktree репозитория для разработки задачи. inClone — внутри клона (.claude/worktrees/<KEY>-<линия>),
+ * иначе подпапка папки задачи (root/<репозиторий>), как раньше.
+ */
+function devWorktreePath({ inClone, root, repoPath, repoName, key, line }) {
+  const norm = (s) => String(s || '').replace(/[\\/]+/g, '/').replace(/\/$/, '');
+  if (inClone && repoPath) return `${norm(repoPath)}/.claude/worktrees/${String(`${key}-${line}`).replace(/[^\w.-]+/g, '_')}`;
+  return `${norm(root)}/${repoName}`;
+}
+
+/**
+ * Путь worktree ревью MR в папке из настроек (review.worktreesDir); '' — папки нет, worktree там, где велит /mr-review
+ * (.claude/worktrees/mr-review-<iid> в клоне). Имя включает проект: у MR разных репозиториев iid совпадают.
+ */
+function reviewWorktreePath(baseDir, mr) {
+  const base = String(baseDir || '').trim().replace(/[\\/]+/g, '/').replace(/\/$/, '');
+  if (!base || !mr?.iid) return '';
+  const proj = String(mr.projectPath || '').replace(/[^\w.-]+/g, '_') || 'mr';
+  return `${base}/mr-review-${proj}-${mr.iid}`;
+}
+
 /** История сессии Claude Code → записи лога ThreadWork (мои сообщения, ответы и действия Claude), последние max. */
 function sessionToLog(text, max = 400) {
   const out = [];
@@ -909,7 +930,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
   pickInProgress,

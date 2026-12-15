@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, effortFor, lastEffort } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, effortFor, lastEffort } = require('./logic.cjs');
 
 /** ~/.claude/settings.json — чтобы показать усилие (effort), которое Claude Code возьмёт по умолчанию. */
 function ccSettings() {
@@ -396,6 +396,9 @@ class DevRunner extends EventEmitter {
     }
     // после двух моих раундов (у коллеги) новые замечания — мне на решение, а не сразу в GitLab
     const askMode = !r.self && rounds >= 2;
+    // папка для worktree ревью из настроек; пусто — как велит /mr-review (.claude/worktrees в клоне)
+    const worktree = reviewWorktreePath(store.getSettings().review?.worktreesDir, mr);
+    if (worktree) fs.mkdirSync(path.dirname(worktree), { recursive: true });
     const prompt = [
       `Run the review procedure below. It is the /mr-review command taken from ${defRef}${sha ? ` (${sha})` : ''}, given inline so that it does not depend on the branch checked out in the local clone.`,
       'Use these files instead of the local copies the procedure names — never read those from the local working tree:',
@@ -404,11 +407,13 @@ class DevRunner extends EventEmitter {
       '',
       mr.iid ? `Round numbering: this is review round ${rounds + 1} of THIS reviewer on this MR (ThreadWork counts only this reviewer's own "mr-review Summary" notes; other reviewers and bots do not count). If the Summary note mentions a round, write exactly "round ${rounds + 1}".` : '',
       recheck,
+      prompts.reviewWorktreeSection(worktree),
       body,
     ].join('\n');
     return {
-      prompt, dir, askMode, rounds,
+      prompt, dir, askMode, rounds, worktree,
       info: `команда и контекст: ${defRef}${sha ? ` ${sha}` : ''}; правила: ${rulesFrom || 'нет'}${recheckCount ? `; перепроверка прежних замечаний: ${recheckCount}` : ''}`
+        + `${worktree ? `; worktree ревью: ${worktree}` : ''}`
         + `${askMode ? `; раунд ${rounds + 1} — новые замечания пришлю на решение, без публикации` : ''}`,
     };
   }
@@ -681,7 +686,7 @@ class DevRunner extends EventEmitter {
             // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
             cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : r.self ? REVIEW_SELF_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
             allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '', effort: r.effort || '',
-            addDirs: [assets.dir], tag: mr.ref, track, timeSink,
+            addDirs: [assets.dir, ...(assets.worktree ? [path.dirname(assets.worktree)] : [])], tag: mr.ref, track, timeSink,
           });
           // раунд 3+: агент вернул новые замечания, не публикуя их → мне на решение
           if (assets.askMode && statusOf(out) === 'done') {
@@ -689,7 +694,7 @@ class DevRunner extends EventEmitter {
             if (findings?.length) {
               pending = {
                 ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, round: assets.rounds + 1,
-                findings, sessionId: track.sessionId, cwd: target.cwd, model: job.model || '', state: 'ask',
+                findings, sessionId: track.sessionId, cwd: target.cwd, worktree: assets.worktree || '', model: job.model || '', state: 'ask',
                 cleanupDir: target.cleanup ? target.cwd : null,
               };
               r.findingAsks.push(pending);
@@ -755,6 +760,7 @@ class DevRunner extends EventEmitter {
     r.sessionId = ask.sessionId;
     const out = await this.spawnClaude(r, message, dev, true, {
       cwd: ask.cwd, allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: ask.model || '', effort: r.effort || '', tag: ask.ref,
+      addDirs: ask.worktree ? [path.dirname(ask.worktree)] : [],
       appendSystemPrompt: 'This is a non-interactive run started from the ThreadWork desktop app; nobody will answer questions. Follow the human decision in the message exactly. Never switch the branch of the main working tree.',
     });
     const st = statusOf(out);
@@ -812,16 +818,31 @@ class DevRunner extends EventEmitter {
     throw new Error(`По пути ${repo.path} лежит ${origin || 'не git-репозиторий'}, а не ${repo.gitlab}: поправьте путь в Настройки → Проекты`);
   }
 
+  /** worktree внутри клона не должен быть виден в git status клона: если .claude/worktrees не в .gitignore — пишем в локальный info/exclude. */
+  async ignoreClaudeWorktrees(repoPath) {
+    if (await gitOk(repoPath, ['check-ignore', '-q', '.claude/worktrees/x'])) return;
+    try {
+      let file = (await git(repoPath, ['rev-parse', '--git-path', 'info/exclude'])).trim();
+      if (!path.isAbsolute(file)) file = path.join(repoPath, file);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const cur = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      fs.writeFileSync(file, `${cur}${cur && !cur.endsWith('\n') ? '\n' : ''}/.claude/worktrees/\n`);
+    } catch { /* не критично: worktree просто будет виден как неотслеживаемая папка */ }
+  }
+
   async ensureRepo(r, repo, { branch, base, mode }) {
     // у подключённой сессии r.dir — её папка (чужой worktree): свои worktree кладём в обычную папку ThreadWork
     const root = r.imported ? path.join(store.getSettings().dev.worktreesDir, `${r.key}-${r.line}`) : r.dir;
-    let wt = path.join(root, repo.name);
     const known = r.repos.find((x) => x.name === repo.name);
     if (known && known.branch === branch && fs.existsSync(path.join(known.worktree, '.git'))) {
       known.base = base || known.base;
       return known;
     }
     const repoPath = await this.resolveRepoPath(repo);
+    // где worktree: подпапка папки задачи или внутри клона (Настройки → «worktree разработки внутри клона»)
+    const wt = path.normalize(devWorktreePath({
+      inClone: !!store.getSettings().dev.worktreesInClone, root, repoPath, repoName: repo.name, key: r.key, line: r.line,
+    }));
     // ветка уже открыта в другом worktree этого репозитория (Claude Code, прошлый запуск) — работаем там, а не падаем
     const existing = await worktreeOf(repoPath, branch);
     if (existing && path.resolve(existing) !== path.resolve(wt)) {
@@ -833,6 +854,8 @@ class DevRunner extends EventEmitter {
       return entry;
     }
     fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    if (store.getSettings().dev.worktreesInClone) await this.ignoreClaudeWorktrees(repoPath);
     this.log(r, { kind: 'info', text: `${repo.name}: git fetch${repoPath !== repo.path ? ` (${repoPath})` : ''}` });
     await git(repoPath, ['fetch', 'origin', base]);
 
@@ -859,7 +882,7 @@ class DevRunner extends EventEmitter {
     }
     const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: wt, branch, base, testCommand: repo.testCommand };
     r.repos = r.repos.filter((x) => x.name !== repo.name).concat(entry);
-    this.log(r, { kind: 'info', text: `${repo.name}: worktree на ветке ${branch} (база origin/${base})` });
+    this.log(r, { kind: 'info', text: `${repo.name}: worktree ${wt} на ветке ${branch} (база origin/${base})` });
     return entry;
   }
 
@@ -879,9 +902,11 @@ class DevRunner extends EventEmitter {
     // как агенту обращаться к разработчику (род из Настройки → Оформление)
     const sys = [opts.appendSystemPrompt, genderNote(store.getSettings().ui?.gender)].filter(Boolean).join(' ');
     if (sys) args.push('--append-system-prompt', sys);
-    for (const d of opts.addDirs || []) args.push('--add-dir', d);
-    if (resume && r.sessionId) args.push('--resume', r.sessionId);
     const cwd = opts.cwd || r.cwd || r.dir;
+    // worktree вне рабочей папки (внутри клона или ветка уже была открыта в другом месте) — открываем агенту доступ
+    const outside = (r.repos || []).map((x) => x.worktree).filter((w) => w && !isUnder(w, [cwd]));
+    for (const d of new Set([...(opts.addDirs || []), ...outside])) args.push('--add-dir', d);
+    if (resume && r.sessionId) args.push('--resume', r.sessionId);
     // сессии Claude ищутся по пути папки: если временный клон ревью уже удалён, пустая папка с тем же путём позволит продолжить
     if (resume && r.sessionId && cwd && !fs.existsSync(cwd)) { try { fs.mkdirSync(cwd, { recursive: true }); } catch { /* ignore */ } }
     if (!resume && !opts.tag) r.context = null; // новая сессия — контекст с нуля
