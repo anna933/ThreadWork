@@ -222,16 +222,16 @@ class DevRunner extends EventEmitter {
 
   resolveConflict(mr) {
     const { project, repo } = this.repoForMr(mr);
-    const line = lineForTarget(repo, mr.target_branch);
-    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'conflict', mr, repoName: repo.name, project },
+    const line = this.lineFor(repo, mr);
+    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'conflict', mr, repoName: repo.name, repo, project },
       `Разрешить конфликт ${mr.ref} с ${mr.target_branch}`);
   }
 
   /** Исправить замечания по MR. threads — выбранные треды (обычно от Duo). */
   fixThreads(mr, threads, conflict = false) {
     const { repo } = this.repoForMr(mr);
-    const line = lineForTarget(repo, mr.target_branch);
-    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name, conflict: !!conflict },
+    const line = this.lineFor(repo, mr);
+    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name, repo, conflict: !!conflict },
       `Исправить ${threads.length} замечани${threads.length === 1 ? 'е' : 'й'}${conflict ? ` и конфликт с ${mr.target_branch}` : ''} в ${mr.ref}`);
   }
 
@@ -421,13 +421,16 @@ class DevRunner extends EventEmitter {
   fixReview(key, summary, items) {
     const byLine = new Map();
     const skipped = [];
+    const found = [];
     for (const it of items) {
-      try {
-        const { repo } = this.repoForMr(it.mr);
-        const line = lineForTarget(repo, it.mr.target_branch);
-        if (!byLine.has(line)) byLine.set(line, []);
-        byLine.get(line).push({ ...it, repoName: repo.name });
-      } catch (e) { skipped.push(`${it.mr.ref}: ${e.message}`); }
+      try { found.push({ it, repo: this.repoForMr(it.mr).repo }); } catch (e) { skipped.push(`${it.mr.ref}: ${e.message}`); }
+    }
+    // MR сабмодуля (fd.fiserv.client) идёт в тот же запуск, что и MR основного репозитория задачи
+    const mainLine = found.filter((x) => !x.repo.submoduleOf).map((x) => lineForTarget(x.repo, x.it.mr.target_branch))[0];
+    for (const { it, repo } of found) {
+      const line = repo.submoduleOf ? (mainLine || this.lineFor(repo, it.mr)) : lineForTarget(repo, it.mr.target_branch);
+      if (!byLine.has(line)) byLine.set(line, []);
+      byLine.get(line).push({ ...it, repoName: repo.name, repo });
     }
     if (!byLine.size) throw new Error(skipped.join('\n') || 'Нет замечаний для исправления');
     return [...byLine.entries()].map(([line, list]) => {
@@ -496,9 +499,35 @@ class DevRunner extends EventEmitter {
 
   repoForMr(mr) {
     const project = projectForIssue(store.getSettings().projects, mr.key);
-    const repo = project?.repos.find((x) => x.gitlab === mr.projectPath);
-    if (!repo) throw new Error(`Репозиторий ${mr.projectPath} не описан в Настройки → Проекты (${mr.key.split('-')[0]})`);
+    const repo = project?.repos.find((x) => x.gitlab === mr.projectPath) || this.submoduleRepo(project, mr.projectPath);
+    if (!repo) throw new Error(`Репозиторий ${mr.projectPath} не описан в Настройки → Проекты (${mr.key.split('-')[0]}) и не найден среди сабмодулей описанных репозиториев`);
     return { project, repo };
+  }
+
+  /**
+   * Репозиторий, которого нет в настройках, но он сабмодуль описанного (hq/clients/fd.fiserv.client в SalesCentral):
+   * берём путь родителя — resolveRepoPath сам найдёт сабмодуль по .gitmodules. bases пустые: линию берём у задачи.
+   */
+  submoduleRepo(project, projectPath) {
+    const target = normalizeRepoUrl(projectPath);
+    for (const parent of project?.repos || []) {
+      if (!parent.path) continue;
+      let gm = '';
+      try { gm = fs.readFileSync(path.join(parent.path, '.gitmodules'), 'utf8'); } catch { continue; }
+      if (!submoduleProjects(gm, normalizeRepoUrl(parent.gitlab)).includes(target)) continue;
+      return { name: projectPath.split('/').pop(), gitlab: projectPath, path: parent.path, bases: {}, testCommand: '', submoduleOf: parent.name };
+    }
+    return null;
+  }
+
+  /** Линия запуска для MR: по bases репозитория; у сабмодуля без bases — линия уже открытой разработки задачи. */
+  lineFor(repo, mr) {
+    if (repo.submoduleOf) {
+      const run = [...this.runs.values()].filter((x) => x.key === mr.key && x.kind !== 'review')
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+      if (run) return run.line;
+    }
+    return lineForTarget(repo, mr.target_branch);
   }
 
   pump() {
@@ -553,7 +582,7 @@ class DevRunner extends EventEmitter {
       });
       resume = false; // новая разработка — новая сессия
     } else if (job.kind === 'conflict' || job.kind === 'threads') {
-      const repo = project.repos.find((x) => x.name === job.repoName);
+      const repo = job.repo || project.repos.find((x) => x.name === job.repoName);
       const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr' });
       prompt = job.kind === 'conflict'
         ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws, summary: r.summary })
@@ -567,9 +596,9 @@ class DevRunner extends EventEmitter {
     } else if (job.kind === 'reviewfix') {
       const ws = [];
       for (const it of job.items) {
-        const repo = project.repos.find((x) => x.name === it.repoName);
+        const repo = it.repo || project.repos.find((x) => x.name === it.repoName);
         const entry = await this.ensureRepo(r, repo, { branch: it.mr.source_branch, base: it.mr.target_branch, mode: 'mr' });
-        ws.push({ ...it, repo: entry });
+        ws.push({ ...it, repo: repo.submoduleOf ? { ...entry, submoduleOf: repo.submoduleOf } : entry });
       }
       // мой логин — чтобы треды моего саморевью агент резолвил сам (ревьюер там я)
       const me = await gitlab.me().then((u) => u.username).catch(() => '');

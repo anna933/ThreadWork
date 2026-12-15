@@ -572,3 +572,11 @@ test('reviewFixPrompt: conflict first, then review threads', () => {
   assert.doesNotMatch(plain, /git merge origin/);
   assert.match(threadsPrompt({ key: 'NHQ-1', mr, repo: { name: 'hq' }, threads: [], host: 'h', me: 'anna', conflict: true }), /git merge origin\/hq/);
 });
+
+test('reviewFixPrompt: conflict in a submodule MR asks to move the parent pointer', () => {
+  const { reviewFixPrompt } = require('../electron/prompt.cjs');
+  const mr = { ref: 'fd.fiserv.client!36', url: 'u', projectPath: 'hq/clients/fd.fiserv.client', iid: 36, source_branch: 'NHQ-6770', target_branch: 'main' };
+  const p = reviewFixPrompt({ key: 'NHQ-6770', host: 'h', me: 'anna', items: [{ mr, repo: { name: 'fd.fiserv.client', submoduleOf: 'hq' }, threads: [], conflict: true }] });
+  assert.match(p, /git merge origin\/main/);
+  assert.match(p, /сабмодуль `hq`/);
+});
