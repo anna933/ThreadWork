@@ -20,16 +20,13 @@ const timelog = require('./timelog.cjs');
 const REVIEW_SYSTEM_PROMPT = [
   'This is a non-interactive run started from the ThreadWork desktop app; AskUserQuestion is unavailable and nobody will answer questions.',
   'The user has pre-authorized posting: at step 9 of /mr-review choose "Post all" and post every finding without asking;',
-  'at step 12 post the Summary note, re-run the merge gate, then remove the review worktree (the "Remove worktree" option) without asking.',
+  'at step 12 post the Summary note, re-run the merge gate, and KEEP the review worktree - do NOT remove it (choose the option that keeps the worktree; the user removes worktrees themselves) and give its path in the final report.',
   'Never switch the branch of the main working tree. If something is unclear, make the safest reasonable choice and mention it in the final report.',
   'Other reviews may run in parallel in this same clone: if a git command fails because a .lock file exists or another git process is running, wait a few seconds and retry the same command, up to 3 times.',
   'Finish with a short report in Russian: how many findings by severity were posted, the verdict, and the MR link.',
 ].join(' ');
-// Ревью своего MR: worktree ревью оставляем (просьба пользователя) — в нём удобно сразу править
-const REVIEW_SELF_SYSTEM_PROMPT = REVIEW_SYSTEM_PROMPT.replace(
-  'then remove the review worktree (the "Remove worktree" option) without asking.',
-  'and KEEP the review worktree - do NOT remove it (this is a review of the user\'s own MR; choose the option that keeps the worktree) and give its path in the final report.',
-);
+// worktree ревью никогда не удаляем (просьба пользователя: удаляет сама) — и у своих MR, и у чужих
+const REVIEW_SELF_SYSTEM_PROMPT = REVIEW_SYSTEM_PROMPT;
 // Сборка и тесты .NET Framework из skill threadwork-develop (MSBuild, vstest) — добавляются к разрешённым командам разработки
 // Чтение Jira/Confluence через коннекторы claude.ai: в режиме -p инструмент вне --allowedTools отклоняется,
 // и агент считал коннектор «не авторизованным». Только чтение — запись (комментарии, переходы, ворклоги) не разрешена.
@@ -56,7 +53,7 @@ const REVIEW_ASK_SYSTEM_PROMPT = [
   'This is a non-interactive run started from the ThreadWork desktop app; AskUserQuestion is unavailable and nobody will answer questions.',
   'This MR already had two or more review rounds, so NEW findings must NOT be posted automatically: the human decides.',
   'Do the follow-up recheck of the earlier threads as instructed (resolve fixed ones, reply on unfixed ones) - that part is pre-authorized.',
-  'Then: if there are NO new findings, post the Summary note and re-run the merge gate (step 12) and remove the review worktree.',
+  'Then: if there are NO new findings, post the Summary note and re-run the merge gate (step 12) and KEEP the review worktree (do not remove it).',
   'If there ARE new findings: post none of them, do not post the Summary, keep the review worktree, and end your answer with a fenced json block',
   '{"findings":[{"severity":"critical|major|minor|trivial","file":"path or empty","line":123,"title":"short title","body":"the exact comment body you would post, starting with mr-review [severity]"}]} and stop.',
   'Never switch the branch of the main working tree. Report in Russian.',
@@ -723,8 +720,8 @@ class DevRunner extends EventEmitter {
     const ask = r.findingAsks.find((a) => a.ref === job.ref);
     const list = job.indices.map((i) => `#${i + 1} [${ask.findings[i].severity}] ${ask.findings[i].title}`).join('; ');
     const message = job.indices.length
-      ? `Решение человека по новым замечаниям: опубликуй ТОЛЬКО эти — ${list} — ровно с теми текстами и привязкой к строкам, что ты подготовил(а) (шаги 10–11). Остальные новые замечания не публикуй. Затем шаг 12: Summary с учётом опубликованного, перезапуск merge gate, удали worktree ревью. Коротко отчитайся по-русски.`
-      : 'Решение человека: новые замечания НЕ публикуй ни одного. Выполни шаг 12: Summary (новых замечаний к публикации нет), перезапуск merge gate, удали worktree ревью. Коротко отчитайся по-русски.';
+      ? `Решение человека по новым замечаниям: опубликуй ТОЛЬКО эти — ${list} — ровно с теми текстами и привязкой к строкам, что ты подготовил(а) (шаги 10–11). Остальные новые замечания не публикуй. Затем шаг 12: Summary с учётом опубликованного, перезапуск merge gate; worktree ревью НЕ удаляй. Коротко отчитайся по-русски.`
+      : 'Решение человека: новые замечания НЕ публикуй ни одного. Выполни шаг 12: Summary (новых замечаний к публикации нет), перезапуск merge gate; worktree ревью НЕ удаляй. Коротко отчитайся по-русски.';
     r.sessionId = ask.sessionId;
     const out = await this.spawnClaude(r, message, dev, true, {
       cwd: ask.cwd, allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: ask.model || '', effort: r.effort || '', tag: ask.ref,
