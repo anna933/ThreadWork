@@ -132,7 +132,7 @@ export default function Dev({ runs, focus }) {
             <button className={scope === 'mine' ? 'on' : ''} onClick={() => setScope('mine')}>Мои ({count(false)})</button>
             <button className={scope === 'others' ? 'on' : ''} onClick={() => setScope('others')} title="Ревью MR коллег">Не мои ({count(true)})</button>
           </span>
-          {scope === 'mine' && <button className="small" onClick={() => setAttachOpen(true)}>Подключить сессию Claude Code</button>}
+          <button className="small" onClick={() => setAttachOpen(true)} title="Подключённая сессия появится во вкладке «Мои»">Подключить сессию Claude Code</button>
         </div>
         {attachOpen && <AttachSession onClose={() => setAttachOpen(false)} onDone={(r) => { setAttachOpen(false); setScope('mine'); setSel(r.id); }} />}
         {!shown.length && <div className="empty">{scope === 'others' ? 'Ревью чужих MR пока нет. Запускается из вкладки «Ревью».' : 'Запусков пока нет. Нажми «В разработку» на карточке задачи.'}</div>}
