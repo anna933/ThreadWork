@@ -561,7 +561,9 @@ class DevRunner extends EventEmitter {
         const entry = await this.ensureRepo(r, repo, { branch: it.mr.source_branch, base: it.mr.target_branch, mode: 'mr' });
         ws.push({ ...it, repo: entry });
       }
-      prompt = prompts.reviewFixPrompt({ key: r.key, items: ws, host: settings.gitlab.host });
+      // мой логин — чтобы треды моего саморевью агент резолвил сам (ревьюер там я)
+      const me = await gitlab.me().then((u) => u.username).catch(() => '');
+      prompt = prompts.reviewFixPrompt({ key: r.key, items: ws, host: settings.gitlab.host, me });
       // resume остаётся: та же сессия, что и разработка, если она была
     } else {
       prompt = job.message;

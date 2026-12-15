@@ -465,3 +465,16 @@ test('updateAgents: обычный и фоновый агент, действи�
   assert.equal(Object.keys(a.running).length, 0);
   assert.equal(a.finished, 2);
 });
+
+test('reviewFixPrompt: свои треды саморевью резолвить, чужие — нет', () => {
+  const mr = { projectPath: 'hq/hq', iid: 1, ref: 'hq!1', url: 'u', source_branch: 'a', target_branch: 'b' };
+  const txt = P.reviewFixPrompt({ key: 'NHQ-1', host: 'git.x', me: 'apavlova', items: [{ mr, repo: { name: 'hq' }, threads: [
+    { id: 'd1', authorName: 'Anna', authorUsername: 'apavlova', body: 'mr-review [minor] x' },
+    { id: 'd2', authorName: 'Anna', authorUsername: 'apavlova', body: 'mr-review [minor] y', answered: true },
+    { id: 'd3', authorName: 'Bob', authorUsername: 'bob', body: 'fix this' },
+  ] }] });
+  assert.match(txt, /d1` · Anna · МОЁ замечание \(саморевью\) — после исправления резолвь/);
+  assert.match(txt, /d2` · Anna · МОЁ замечание \(саморевью\), уже отвечено/);
+  assert.doesNotMatch(txt, /d3` · Bob · МОЁ/);
+  assert.match(txt, /resolved=true/);
+});

@@ -292,7 +292,8 @@ export function ApprovalAsks({ run, compact = false }) {
 export function reviewerThreads(i) {
   return i.mrs
     .filter((m) => m.mine && m.state === 'opened' && m.author)
-    .map((m) => ({ m, threads: [...(m.author.selfFindings || []), ...m.author.todo, ...m.author.general] }))
+    // мои замечания саморевью, на которые уже ответили, но тред не решён — их тоже: проверить и резолвить
+    .map((m) => ({ m, threads: [...(m.author.selfFindings || []), ...(m.author.selfAnswered || []).map((t) => ({ ...t, answered: true })), ...m.author.todo, ...m.author.general] }))
     .filter((x) => x.threads.length);
 }
 

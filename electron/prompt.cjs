@@ -95,7 +95,7 @@ function threadsPrompt({ key, mr, repo, threads }) {
  * Исправить замечания ревьюеров по всем MR задачи, запушить ветки и ответить в каждом треде GitLab.
  * items: [{ mr, repo: { name, branch, base }, threads }]
  */
-function reviewFixPrompt({ key, items, host }) {
+function reviewFixPrompt({ key, items, host, me }) {
   const L = [
     `По MR задачи ${key} ревьюеры оставили замечания, которые ждут ответа автора. Пройди по каждому: исправь, если оно по делу, и ответь в его треде в GitLab.`,
     'Если в этой сессии ты уже разрабатывал(а) задачу — опирайся на то, что знаешь о ней.',
@@ -108,7 +108,8 @@ function reviewFixPrompt({ key, items, host }) {
     L.push(`Ветка \`${it.mr.source_branch}\` → \`${it.mr.target_branch}\`. API треда: \`projects/${enc}/merge_requests/${it.mr.iid}/discussions/<discussion_id>/notes\``);
     for (const t of it.threads) {
       n++;
-      L.push('', `${n}. discussion_id \`${t.id}\` · ${t.authorName}${t.severity ? ` · ${t.severity}` : ''}${t.file ? ` · ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`);
+      const own = me && t.authorUsername === me;
+      L.push('', `${n}. discussion_id \`${t.id}\` · ${t.authorName}${own ? (t.answered ? ' · МОЁ замечание (саморевью), уже отвечено — проверь, что исправлено, и только резолвь, нового ответа не пиши' : ' · МОЁ замечание (саморевью) — после исправления резолвь') : ''}${t.severity ? ` · ${t.severity}` : ''}${t.file ? ` · ${t.file}${t.line ? `:${t.line}` : ''}` : ''}`);
       L.push(String(t.body).split('\n').map((s) => '   > ' + s).join('\n'));
       if (t.lastBody) L.push(`   Последний ответ в треде (${t.lastAuthorName}): ${t.lastBody.replace(/\s+/g, ' ')}`);
     }
@@ -123,7 +124,8 @@ function reviewFixPrompt({ key, items, host }) {
   L.push('5. После пуша ответь в каждом обработанном треде — одна заметка в тред, на языке замечания, коротко и по делу:');
   L.push('   исправлено → что изменено и короткий хеш коммита; не исправлено → почему (аргумент, а не «не согласен»).');
   L.push(`   Команда: \`glab api --hostname ${host} -X POST "projects/<проект>/merge_requests/<iid>/discussions/<discussion_id>/notes" -f "body=<текст>"\` (путь проекта и iid — в заголовке MR выше).`);
-  L.push('   Треды не резолвь — это делает ревьюер. Не пиши в треды, по которым есть вопрос к человеку.');
+  L.push(`   Треды ревьюеров не резолвь — это делает ревьюер. Исключение — треды с пометкой «МОЁ замечание (саморевью)»: их автор — я сама, ревьюер тоже я; если исправлено, после ответа резолвь: \`glab api --hostname ${host} -X PUT "projects/<проект>/merge_requests/<iid>/discussions/<discussion_id>?resolved=true"\`; если не исправлено — оставь открытым.`);
+  L.push('   Не пиши в треды, по которым есть вопрос к человеку.');
   L.push('6. Не меняй статусы задач в Jira и ничего не делай вне указанных подпапок.');
   L.push('', '## В конце');
   L.push('Отчёт по-русски по пунктам: номер замечания → исправлено (коммит) / не исправлено (почему) / вопрос. Отдельно: что запушено и результат тестов.');
