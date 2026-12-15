@@ -1,14 +1,14 @@
 // Промпты для Claude Code: новая задача, разрешение конфликта, исправление замечаний.
 
 function reposBlock(repos, line) {
-  return repos.map((r) => `- \`${r.name}/\` — ${r.gitlab}, ветка \`${r.branch}\` от \`origin/${r.base}\`${r.testCommand ? `, тесты: \`${r.testCommand}\`` : ''}`).join('\n');
+  return repos.map((r) => `- ${r.worktree ? `\`${r.name}\` — \`${String(r.worktree).replace(/\\/g, '/')}\`` : `\`${r.name}/\``} — ${r.gitlab}, ветка \`${r.branch}\` от \`origin/${r.base}\`${r.testCommand ? `, тесты: \`${r.testCommand}\`` : ''}`).join('\n');
 }
 
 // Вопросы к человеку: приложение ищет такие строки в итоговом отчёте и присылает уведомление
 const QUESTION_RULE = 'Если для продолжения нужно решение человека (замечание непонятно, требования противоречат друг другу, есть несколько равноценных вариантов) — не угадывай. В самом конце итогового ответа выведи каждый вопрос отдельной строкой, начиная её ровно с «QUESTION: ». Не задавай вопросы никаким другим способом. Человек ответит сообщением в эту же сессию.';
 
 const COMMON_RULES = [
-  'Параллельно в других папках могут работать другие агенты над другими задачами — не трогай ничего вне текущей папки.',
+  'Параллельно в других папках могут работать другие агенты над другими задачами — не трогай ничего вне своей папки и своих worktree.',
   'Не пушь и не создавай MR: это сделает человек кнопкой после проверки.',
   'Не пиши комментарии в GitLab и Jira, не резолвь треды, не меняй статусы задач.',
 ];
@@ -39,8 +39,8 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model }) {
     L.push('', '## Комментарии в Jira (последние)');
     for (const c of comments.slice(-8)) L.push(`- ${c.author?.displayName}: ${String(c.body).trim().slice(0, 1500)}`);
   }
-  L.push('', '## Рабочее место (подпапки текущей папки, каждая — отдельный git worktree на ветке задачи)', reposBlock(repos, line));
-  L.push('Параллельно в других папках работают другие агенты над другими задачами — не трогай ничего вне текущей папки.');
+  L.push('', '## Рабочее место (каждый репозиторий — отдельный git worktree на ветке задачи; работай по указанному полному пути)', reposBlock(repos, line));
+  L.push('Параллельно в других папках работают другие агенты над другими задачами — не трогай ничего вне текущей папки и перечисленных worktree.');
   if (answers?.trim()) L.push('', '## Ответы разработчика на вопросы по задаче', answers.trim(), 'Считай их частью требований (они важнее описания).');
   if (model) L.push('', `Модель для разработки выбрана анализом задач: ${model}. Модели субагентов по фазам — по матрице models.md, как велит skill.`);
   if (dev.extraInstructions?.trim()) L.push('', '## Дополнительные указания', dev.extraInstructions.trim());
@@ -57,7 +57,7 @@ function conflictPrompt({ key, mr, repo, summary }) {
   // отдельная короткая сессия (не продолжение разработки) — всё нужное для merge здесь
   return [
     `MR ${mr.ref} (${key}${summary ? ` — ${summary}` : ''}) нельзя смержить: ветка \`${mr.source_branch}\` конфликтует с \`${mr.target_branch}\`.`,
-    `Работай в подпапке \`${repo.name}/\`${repo.worktree ? ` (${repo.worktree})` : ''}. Смысл изменений задачи смотри в \`git log origin/${mr.target_branch}..HEAD\` и в описании MR (\`glab mr view ${mr.iid || ''}\`).`,
+    `Работай в ${repo.worktree ? `worktree \`${String(repo.worktree).replace(/\\/g, '/')}\` (${repo.name})` : `подпапке \`${repo.name}/\``}. Смысл изменений задачи смотри в \`git log origin/${mr.target_branch}..HEAD\` и в описании MR (\`glab mr view ${mr.iid || ''}\`).`,
     '',
     '1. `git fetch origin` и `git merge origin/' + mr.target_branch + '` (именно merge, не rebase — чтобы не нужен был force-push).',
     '2. Разреши конфликты, сохранив смысл обеих сторон: изменения задачи и то, что пришло в целевую ветку. Если сторону выбрать нельзя без человека — выбери наиболее безопасный вариант и опиши в отчёте.',
@@ -74,7 +74,7 @@ function threadsPrompt({ key, mr, repo, threads, host, me, conflict }) {
   // те же правила, что у «Исправить замечания»: исправить, запушить, ответить в каждом треде (Duo и своё саморевью — резолвить)
   if (host) return reviewFixPrompt({ key, items: [{ mr, repo, threads, conflict }], host, me });
   const L = [
-    `К MR ${mr.ref} (${key}, ветка \`${mr.source_branch}\`) есть нерешённые замечания. Работай в подпапке \`${repo.name}/\`.`,
+    `К MR ${mr.ref} (${key}, ветка \`${mr.source_branch}\`) есть нерешённые замечания. Работай в ${repo.worktree ? `worktree \`${String(repo.worktree).replace(/\\/g, '/')}\` (${repo.name})` : `подпапке \`${repo.name}/\``}.`,
     '',
     '## Замечания',
   ];

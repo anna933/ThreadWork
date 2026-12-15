@@ -29,7 +29,8 @@ const DEFAULTS = {
     },
   ],
   dev: {
-    worktreesDir: '',
+    worktreesDir: '', // папка задач: рабочая папка агента и (если не inClone) worktree репозиториев
+    worktreesInClone: false, // true — worktree разработки внутри клона, .claude/worktrees/<KEY>-<линия>
     claudePath: 'claude',
     model: '',
     effort: '', // усилие Claude для разработки; пусто — по умолчанию Claude Code
