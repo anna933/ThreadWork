@@ -358,6 +358,7 @@ class DevRunner extends EventEmitter {
       ctx ? `- step 4, project context: \`${fwd(ctxPath)}\`` : '- step 4: the project context file is not available — note that in the review and continue.',
       rules ? `- step 5, custom review rules (from ${rulesFrom}): \`${fwd(rulesPath)}\`` : '- step 5: no custom review rules file exists — note that in the review and continue.',
       '',
+      mr.iid ? `Round numbering: this is review round ${rounds + 1} of THIS reviewer on this MR (ThreadWork counts only this reviewer's own "mr-review Summary" notes; other reviewers and bots do not count). If the Summary note mentions a round, write exactly "round ${rounds + 1}".` : '',
       recheck,
       body,
     ].join('\n');
@@ -508,6 +509,7 @@ class DevRunner extends EventEmitter {
     let stopped = false;
     let lastErr = '';
     r.reviewResults = [];
+    r.reviewModes = []; // раунд и режим публикации по каждому MR — для шапки запуска
     r.context = null;
     r.approvalAsks = [];
     r.findingAsks = [];
@@ -527,6 +529,7 @@ class DevRunner extends EventEmitter {
           const assets = await this.reviewAssets(r, mr, target);
           this.log(r, { kind: 'info', text: `[${mr.ref}] ${assets.info}` });
           prepared.push({ mr, target, assets });
+          r.reviewModes.push({ ref: mr.ref, round: assets.rounds + 1, askMode: assets.askMode, self: !!r.self });
         } catch (e) {
           if (target.cleanup) { try { target.cleanup(); } catch { /* ignore */ } }
           throw e;

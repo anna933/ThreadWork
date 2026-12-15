@@ -3,6 +3,13 @@ import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pend
 import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar } from './Usage.jsx';
 
+/** Шапка ревью: мой раунд по каждому MR и публикуются ли новые замечания сразу или идут мне на решение. */
+function reviewModeText(modes) {
+  if (!modes?.length) return 'раунд определится при запуске';
+  const one = (m) => `раунд ${m.round}${m.self ? ' (свой MR)' : ''} · ${m.askMode ? 'новые замечания — на твоё решение' : 'замечания публикуются сразу'}`;
+  return modes.length === 1 ? one(modes[0]) : modes.map((m) => `${m.ref}: ${one(m)}`).join('; ');
+}
+
 /**
  * Лог запуска → сообщения чата: мои сообщения, ответы Claude и свёрнутые блоки его действий
  * (команды, правки, служебные строки) между ними.
@@ -111,7 +118,7 @@ function RunDetail({ run }) {
           <span className="spacer" />
           <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>
         </div>
-        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · замечания публикуются без подтверждения` : run.dir}</div>
+        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : run.dir}</div>
         <div>
           {(run.repos || []).map((r) => (
             <Chip key={r.name} tone={r.git?.unpushed ? 'warn' : 'neu'}>
