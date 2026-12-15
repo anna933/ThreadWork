@@ -273,6 +273,13 @@ test('parseUsage: ответ /usage', () => {
   assert.deepEqual(L.parseUsage('нет данных').limits, []);
 });
 
+test('parseUsage: формат Claude Code 2.1.347 (время сессии между used и resets)', () => {
+  const t = 'You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 67% used · 3h 42m of 5h · resets Dec 15, 8pm (Europe/Kyiv)\nCurrent week (all models): 38% used · day 4 of 7 · resets Dec 19, 2pm (Europe/Kyiv)\nCurrent week (Fable): 0% used · resets Dec 19, 2pm (Europe/Kyiv)\n\nWhat\'s contributing to your usage?\nLast 24h · 2934 requests';
+  const u = L.parseUsage(t);
+  assert.deepEqual(u.limits.map((x) => [x.key, x.used, x.resets]), [['session', 67, 'Dec 15, 8pm (Europe/Kyiv)'], ['week', 38, 'Dec 19, 2pm (Europe/Kyiv)'], ['week:fable', 0, 'Dec 19, 2pm (Europe/Kyiv)']]);
+  assert.match(u.details, /Last 24h/);
+});
+
 test('byGender и genderNote', () => {
   assert.equal(L.byGender('f', 'смержила', 'смержил', 'смержено'), 'смержила');
   assert.equal(L.byGender('m', 'смержила', 'смержил', 'смержено'), 'смержил');

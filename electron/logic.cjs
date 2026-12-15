@@ -692,8 +692,11 @@ function parseUsage(text) {
   const limits = [];
   const lines = String(text || '').split('\n');
   for (const line of lines) {
-    const m = line.match(/^\s*(Current [^:]+):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*[·•-]\s*resets\s+(.+))?\s*$/i);
+    // «Current session: 67% used · 3h 42m of 5h · resets Dec 15, 8pm» — между «used» и «resets» могут быть и другие части
+    const m = line.match(/^\s*(Current [^:]+):\s*(\d+(?:\.\d+)?)%\s*used\b(.*)$/i);
     if (!m) continue;
+    const r = m[3].match(/(?:^|[·•]|\s-)\s*resets\s+([^·•]+)/i);
+    m[3] = r ? r[1] : '';
     const raw = m[1].trim();
     const used = Math.min(100, Math.round(parseFloat(m[2])));
     let label = raw;
@@ -709,7 +712,7 @@ function parseUsage(text) {
     }
     limits.push({ key, label, used, left: 100 - used, resets: m[3] ? m[3].trim() : '' });
   }
-  const i = lines.findIndex((l) => /contributing to your limits/i.test(l));
+  const i = lines.findIndex((l) => /contributing to your (limits|usage)/i.test(l));
   const details = i >= 0 ? lines.slice(i).join('\n').trim() : '';
   return { limits, details };
 }
