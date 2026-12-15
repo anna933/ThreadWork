@@ -41,7 +41,7 @@ export default function Reviews({ state, board, go, runsByKey = {} }) {
 }
 
 // MR, где от меня нужно ревью: не смотрела, новые коммиты, автор ответил, решено без апрува.
-// «Я апрувнула» и «жду автора» без изменений — пропускаем.
+// «Мой апрув стоит» и «жду автора» без изменений — пропускаем.
 const needsReview = (m) => m.state === 'opened' && !!m.review?.needsAction;
 
 async function startReview(i, mrs, go, model) {

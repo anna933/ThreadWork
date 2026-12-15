@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { api, ago, setGender } from './ui.jsx';
+import { api, ago } from './ui.jsx';
 import Board from './Board.jsx';
 import Reviews from './Reviews.jsx';
 import Dev from './Dev.jsx';
@@ -44,8 +44,6 @@ export default function App() {
   useEffect(() => {
     if (settings && !settings.hasJiraToken) setTab('settings');
   }, [settings?.hasJiraToken]);
-
-  setGender(settings?.settings?.ui?.gender); // до отрисовки: тексты о разработчике в нужном роде
 
   const runsByKey = useMemo(() => {
     const m = {};

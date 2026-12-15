@@ -2,12 +2,6 @@ import React from 'react';
 
 export const api = window.api;
 
-// Род разработчика для текстов о нём: 'f' | 'm' | '' (нейтрально). Задаётся из настроек в App.
-let GENDER = '';
-export function setGender(g) { GENDER = g || ''; }
-/** Слово в роде разработчика: g('смотрела', 'смотрел', 'нейтральный вариант') */
-export function g(f, m, n) { return GENDER === 'f' ? f : GENDER === 'm' ? m : (n ?? m); }
-
 /**
  * Мини-markdown: заголовки #/##, списки «- » (с вложенностью по отступу), **жирный**, `код`, _курсив_.
  * Текст выводится как текст React, без HTML.
@@ -139,8 +133,8 @@ export function mrStatus(m) {
   }
   if (m.review) {
     const map = {
-      not_reviewed: ['bad', g('не смотрела', 'не смотрел', 'не просмотрено')], author_replied: ['warn', 'автор ответил'], new_commits: ['warn', 'новые коммиты'],
-      resolved_not_approved: ['warn', 'решено, апрувнуть?'], waiting_author: ['neu', 'жду автора'], approved: ['ok', g('я апрувнула', 'я апрувнул', 'мой апрув стоит')],
+      not_reviewed: ['bad', 'не просмотрено'], author_replied: ['warn', 'автор ответил'], new_commits: ['warn', 'новые коммиты'],
+      resolved_not_approved: ['warn', 'решено, апрувнуть?'], waiting_author: ['neu', 'жду автора'], approved: ['ok', 'мой апрув стоит'],
     };
     let s = map[m.review.state] || ['neu', m.review.state];
     if (m.review.state === 'approved' && m.review.commitsAfterApproval) s = [s[0], `${s[1]} · были коммиты после апрува`];
