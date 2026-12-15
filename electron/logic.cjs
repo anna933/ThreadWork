@@ -328,6 +328,28 @@ function updateContext(prev, ev) {
   return c;
 }
 
+/**
+ * Время нескольких параллельных процессов Claude одного запуска (параллельное ревью MR одной задачи):
+ * в Tempo идёт время по часам — объединение интервалов, а не сумма процессов. Разбивка по видам работы
+ * сохраняет пропорции. parts: [{ acc: { вид: мс }, start, end }] → { acc, wallMs }
+ */
+function wallClockTime(parts) {
+  const list = (parts || []).filter((p) => p && p.end > p.start);
+  const iv = list.map((p) => [p.start, p.end]).sort((a, b) => a[0] - b[0]);
+  let wall = 0; let cs = null; let ce = null;
+  for (const [s, e] of iv) {
+    if (cs === null || s > ce) { if (cs !== null) wall += ce - cs; cs = s; ce = e; } else ce = Math.max(ce, e);
+  }
+  if (cs !== null) wall += ce - cs;
+  const sum = {};
+  let total = 0;
+  for (const p of list) for (const [k, ms] of Object.entries(p.acc || {})) { sum[k] = (sum[k] || 0) + ms; total += ms; }
+  const f = total > wall && total > 0 ? wall / total : 1;
+  const acc = {};
+  for (const [k, ms] of Object.entries(sum)) { const v = Math.round(ms * f); if (v > 0) acc[k] = v; }
+  return { acc, wallMs: wall };
+}
+
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
 const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.map((c) => (typeof c === 'string' ? c : c?.text || '')).join('\n') : '');
@@ -826,7 +848,7 @@ function matchClaudeAttribute(attrs) {
 module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, byGender, genderNote, parsePlan, parseFindings,
   pickInProgress,

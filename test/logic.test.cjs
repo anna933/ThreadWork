@@ -488,3 +488,19 @@ test('threadsPrompt: Duo — ответить и резолвить; полны�
   assert.match(txt, /полный путь `D:\/wt\/nhq-2`/);
   assert.match(txt, /git push/);
 });
+
+test('wallClockTime: параллельные процессы — время по часам, пропорции видов сохраняются', () => {
+  // два ревью по 10 мин, идут одновременно со сдвигом 2 мин → по часам 12 мин
+  const m = 60000;
+  const w = L.wallClockTime([
+    { acc: { review: 10 * m }, start: 0, end: 10 * m },
+    { acc: { review: 8 * m, testing: 2 * m }, start: 2 * m, end: 12 * m },
+  ]);
+  assert.equal(w.wallMs, 12 * m);
+  assert.equal(w.acc.review + w.acc.testing, 12 * m);
+  assert.equal(Math.round(w.acc.testing / m * 10), 12); // 2/20 от 12 мин = 1.2 мин
+  // последовательные процессы не урезаются
+  const s = L.wallClockTime([{ acc: { review: 5 * m }, start: 0, end: 5 * m }, { acc: { review: 5 * m }, start: 6 * m, end: 11 * m }]);
+  assert.equal(s.acc.review, 10 * m);
+  assert.deepEqual(L.wallClockTime([]).acc, {});
+});

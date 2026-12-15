@@ -46,10 +46,18 @@ function remove(ids) {
   save(s);
 }
 
-/** Записать списание в историю; накопленное по этой строке (если было) снимается целиком — его заменило решение человека. */
+/**
+ * Записать списание в историю. Из накопленного по строке снимается то, что человек видел при списании (pendingMs);
+ * что агент наработал после — остаётся к следующему списанию (раньше строка снималась целиком и это время терялось).
+ */
 function markLogged(entry) {
   const s = load();
-  if (entry.pendingId) s.pending = s.pending.filter((x) => x.id !== entry.pendingId);
+  if (entry.pendingId) {
+    const e = s.pending.find((x) => x.id === entry.pendingId);
+    const left = e && entry.pendingMs > 0 ? e.ms - entry.pendingMs : 0;
+    if (e && left >= 30000) { e.ms = left; e.firstAt = e.lastAt - left; }
+    else s.pending = s.pending.filter((x) => x.id !== entry.pendingId);
+  }
   s.logged.push({ ...entry, at: Date.now() });
   save(s);
 }

@@ -86,7 +86,7 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
           ))}
           <button className="small primary" style={{ marginTop: 6 }} disabled={busy} onClick={async () => {
             await send(pending.filter((p) => Number(minOf(p)) >= 1).map((p) => ({
-              pendingId: p.id, key: p.key, date: p.date, activity: p.activity, minutes: Number(minOf(p)), description: `${label(p.activity)} (ThreadWork)`,
+              pendingId: p.id, pendingMs: p.ms, key: p.key, date: p.date, activity: p.activity, minutes: Number(minOf(p)), description: `${label(p.activity)} (ThreadWork)`,
             })));
             setMins({});
           }}>{busy ? 'Списываю…' : `Списать в Tempo (${pending.reduce((n, p) => n + (Number(minOf(p)) || 0), 0)} мин)`}</button>
@@ -183,7 +183,7 @@ export default function Time({ go }) {
   async function logChosen() {
     await send(chosen.map((p) => {
       const v = row(p);
-      return { pendingId: p.id, key: p.key, date: p.date, activity: p.activity, minutes: Number(v.minutes), description: v.description };
+      return { pendingId: p.id, pendingMs: p.ms, key: p.key, date: p.date, activity: p.activity, minutes: Number(v.minutes), description: v.description };
     }));
     setEdits({});
   }

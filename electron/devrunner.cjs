@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, sessionMeta, sessionStats, sessionToLog, isUnder } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, genderNote, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder } = require('./logic.cjs');
 const timelog = require('./timelog.cjs');
 
 // /mr-review спрашивает через AskUserQuestion, а в фоне спросить некого — передаём заранее данное разрешение.
@@ -613,6 +613,8 @@ class DevRunner extends EventEmitter {
     // 2) Все агенты разом, у каждого свой worktree mr-review-<iid>; уборка — по завершении каждого
     if (!r.stopRequested && prepared.length) {
       this.log(r, { kind: 'info', text: `Запускаю ${prepared.length} ревью параллельно` });
+      const timeSink = []; // время процессов ревью — в Tempo по часам, а не суммой параллельных
+      const batchStart = Date.now();
       const outs = await Promise.all(prepared.map(async ({ mr, target, assets }) => {
         let out;
         const track = {}; // id сессии этого MR — чтобы продолжить её после моего решения по замечаниям
@@ -622,7 +624,7 @@ class DevRunner extends EventEmitter {
             // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
             cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : r.self ? REVIEW_SELF_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
             allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '',
-            addDirs: [assets.dir], tag: mr.ref, track,
+            addDirs: [assets.dir], tag: mr.ref, track, timeSink,
           });
           // раунд 3+: агент вернул новые замечания, не публикуя их → мне на решение
           if (assets.askMode && statusOf(out) === 'done') {
@@ -666,6 +668,11 @@ class DevRunner extends EventEmitter {
         if (st !== 'stopped') done(mr, st, out.result?.text || out.errBuf);
         return { st, out };
       }));
+      try {
+        const w = wallClockTime(timeSink);
+        r.agentMs = (r.agentMs || 0) + w.wallMs;
+        timelog.addAll(r.key, w.acc, batchStart);
+      } catch { /* учёт времени не мешает работе */ }
       for (const { st, out } of outs) {
         if (st === 'stopped') stopped = true;
         else if (st === 'failed') { failed++; lastErr = out.errBuf; }
@@ -881,10 +888,14 @@ class DevRunner extends EventEmitter {
         const set = this.procs.get(r.id);
         if (set) { set.delete(child); if (!set.size) this.procs.delete(r.id); }
         r.procCount = this.procs.get(r.id)?.size || 0;
-        r.agentMs = (r.agentMs || 0) + (Date.now() - started);
+        // параллельные процессы одного запуска (ревью нескольких MR) — время по часам считает вызывающий
+        if (!opts.timeSink) r.agentMs = (r.agentMs || 0) + (Date.now() - started);
         // процесс Claude закончился — его агенты больше не работают
         if (r.agents && !(this.procs.get(r.id)?.size)) r.agents = { running: {}, finished: r.agents.finished || 0 };
-        try { timelog.addAll(r.key, clock.finish(), started); } catch { /* учёт времени не мешает работе */ }
+        try {
+          if (opts.timeSink) opts.timeSink.push({ acc: clock.finish(), start: started, end: Date.now() });
+          else timelog.addAll(r.key, clock.finish(), started);
+        } catch { /* учёт времени не мешает работе */ }
         resolve({ result, code, errBuf, stopped: !!r.stopRequested });
       });
     });
