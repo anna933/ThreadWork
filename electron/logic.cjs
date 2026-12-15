@@ -924,7 +924,26 @@ function matchClaudeAttribute(attrs) {
   return best;
 }
 
+
+/** Имя вложения для диска: без путей и запрещённых в Windows символов, не длиннее 120. */
+function safeFileName(name, fallback = 'file') {
+  let n = String(name || '').split(/[\\/]/).pop().replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(n)) n = '_' + n;
+  if (!n) n = fallback;
+  if (n.length > 120) { const ext = (n.match(/\.[^.]{1,10}$/) || [''])[0]; n = n.slice(0, 120 - ext.length) + ext; }
+  return n;
+}
+
+/** Сообщение агенту с вложениями: текст пользователя + список путей, которые надо прочитать. */
+function withAttachments(message, paths) {
+  const text = String(message || '').trim();
+  if (!paths?.length) return text;
+  const list = paths.map((p) => '- ' + p).join('\n');
+  return [text || 'Посмотри приложенные файлы.', '', 'Attached files (read them with the Read tool; images are viewable too):', list].join('\n');
+}
+
 module.exports = {
+  safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,

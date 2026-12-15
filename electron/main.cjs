@@ -268,7 +268,7 @@ function registerIpc() {
     if (yes) { refreshReviews(); refreshBoard(); }
     return ask;
   });
-  handle('dev:continue', (id, msg) => runner.continue(id, msg));
+  handle('dev:continue', (id, msg, files) => runner.continue(id, msg, files));
   handle('cc:sessions', () => require('./ccsessions.cjs').list(new Set(runner.list().map((r) => r.sessionId).filter(Boolean))));
   handle('cc:models', () => {
     const home = require('os').homedir();

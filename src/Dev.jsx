@@ -179,9 +179,28 @@ function RunDetail({ run }) {
     setNote('');
     try { const r = await fn(); if (Array.isArray(r)) setNote(r.join('\n')); } catch (e) { setNote(e.message); }
   };
+  // вложения: 📎, вставка из буфера (скриншот) или перетаскивание в чат
+  const [files, setFiles] = useState([]);
+  const [drag, setDrag] = useState(false);
+  const fileRef = useRef(null);
+  const addFiles = (list) => {
+    const arr = [...(list || [])].filter((f) => f.size > 0 || f.type);
+    if (!arr.length) return;
+    setFiles((cur) => [...cur, ...arr.map((f, i) => {
+      // у вставленного скриншота имени нет (или «image.png») — даём понятное
+      const ext = (f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg').replace(/\W.*$/, '');
+      const name = f.name && f.name !== 'image.png' ? f.name : `screenshot-${Date.now()}${arr.length > 1 ? `-${i + 1}` : ''}.${ext}`;
+      return { file: f, name };
+    })]);
+  };
+  const canSend = !active && run.sessionId && (msg.trim() || files.length);
   async function send() {
-    if (!msg.trim()) return;
-    try { await api.devContinue(run.id, msg.trim()); setMsg(''); } catch (e) { setNote(e.message); }
+    if (!canSend) return;
+    try {
+      const payload = await Promise.all(files.map(async (x) => ({ name: x.name, data: new Uint8Array(await x.file.arrayBuffer()) })));
+      await api.devContinue(run.id, msg.trim(), payload);
+      setMsg(''); setFiles([]);
+    } catch (e) { setNote(e.message); }
   }
 
   const [tone, text] = RUN_STATUS[run.status] || ['neu', run.status];
@@ -245,13 +264,29 @@ function RunDetail({ run }) {
         {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…</div>}
       </div>
       <LimitsBar context={run.context} agents={run.agents} procCount={run.procCount} />
-      <div className="composer">
-        <textarea placeholder={!run.sessionId ? 'Сессии ещё нет' : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка)'}
+      {files.length > 0 && (
+        <div className="attachments">
+          {files.map((x, i) => (
+            <span key={i} className="attach" title={`${x.name} · ${Math.max(1, Math.round(x.file.size / 1024))} КБ`}>
+              📎 {x.name}
+              <button className="x" title="Убрать" onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))}>×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className={`composer ${drag ? 'drag' : ''}`}
+        onDragOver={(e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); setDrag(true); } }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}>
+        <input ref={fileRef} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+        <button title="Приложить файлы (можно и вставить скриншот Ctrl+V или перетащить файлы сюда)" disabled={!run.sessionId} onClick={() => fileRef.current?.click()}>📎</button>
+        <textarea placeholder={!run.sessionId ? 'Сессии ещё нет' : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)'}
           value={msg} onChange={(e) => setMsg(e.target.value)}
+          onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!active && run.sessionId && msg.trim()) send(); }
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (canSend) send(); }
           }} />
-        <button className="primary" disabled={active || !run.sessionId || !msg.trim()} title={active ? 'Claude ещё работает — отправить можно после ответа' : ''} onClick={send}>Отправить</button>
+        <button className="primary" disabled={!canSend} title={active ? 'Claude ещё работает — отправить можно после ответа' : ''} onClick={send}>Отправить</button>
       </div>
       {diff != null && (
         <Modal wide onClose={() => setDiff(null)}>
