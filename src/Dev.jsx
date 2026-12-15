@@ -99,19 +99,37 @@ function AttachSession({ onClose, onDone }) {
   );
 }
 
+/** «Не мои» — ревью MR коллег; всё остальное (мои задачи, саморевью, подключённые сессии) — «Мои». */
+const isOthers = (r) => r.line === 'review' && !r.self;
+const needsMe = (r) => r.needsAnswer || pendingFindings(r).length > 0 || pendingAsks(r).length > 0;
+
 export default function Dev({ runs, focus }) {
   const [sel, setSel] = useState(focus?.id || runs[0]?.id);
-  useEffect(() => { if (focus?.id) setSel(focus.id); }, [focus]);
-  const run = runs.find((r) => r.id === sel);
+  const [scope, setScope] = useState(() => { const f = runs.find((r) => r.id === focus?.id); return f && isOthers(f) ? 'others' : 'mine'; });
+  useEffect(() => {
+    if (!focus?.id) return;
+    setSel(focus.id);
+    const f = runs.find((r) => r.id === focus.id);
+    if (f) setScope(isOthers(f) ? 'others' : 'mine');
+  }, [focus]);
+  const shown = runs.filter((r) => (scope === 'others') === isOthers(r));
+  const run = runs.find((r) => r.id === sel && (scope === 'others') === isOthers(r));
   const [attachOpen, setAttachOpen] = useState(false);
+  const count = (others) => { const l = runs.filter((r) => isOthers(r) === others); const n = l.filter(needsMe).length; return `${l.length}${n ? ` · ❓${n}` : ''}`; };
 
   return (
     <>
       <div className="runs">
-        <div className="runs-tools"><button className="small" onClick={() => setAttachOpen(true)}>Подключить сессию Claude Code</button></div>
-        {attachOpen && <AttachSession onClose={() => setAttachOpen(false)} onDone={(r) => { setAttachOpen(false); setSel(r.id); }} />}
-        {!runs.length && <div className="empty">Запусков пока нет. Нажми «В разработку» на карточке задачи.</div>}
-        {runs.map((r) => {
+        <div className="runs-tools">
+          <span className="seg">
+            <button className={scope === 'mine' ? 'on' : ''} onClick={() => setScope('mine')}>Мои ({count(false)})</button>
+            <button className={scope === 'others' ? 'on' : ''} onClick={() => setScope('others')} title="Ревью MR коллег">Не мои ({count(true)})</button>
+          </span>
+          {scope === 'mine' && <button className="small" onClick={() => setAttachOpen(true)}>Подключить сессию Claude Code</button>}
+        </div>
+        {attachOpen && <AttachSession onClose={() => setAttachOpen(false)} onDone={(r) => { setAttachOpen(false); setScope('mine'); setSel(r.id); }} />}
+        {!shown.length && <div className="empty">{scope === 'others' ? 'Ревью чужих MR пока нет. Запускается из вкладки «Ревью».' : 'Запусков пока нет. Нажми «В разработку» на карточке задачи.'}</div>}
+        {shown.map((r) => {
           const [tone, text] = RUN_STATUS[r.status] || ['neu', r.status];
           return (
             <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''}`} onClick={() => setSel(r.id)}>
