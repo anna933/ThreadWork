@@ -26,7 +26,13 @@ const REVIEW_SELF_SYSTEM_PROMPT = REVIEW_SYSTEM_PROMPT.replace(
   'and KEEP the review worktree - do NOT remove it (this is a review of the user\'s own MR; choose the option that keeps the worktree) and give its path in the final report.',
 );
 // Сборка и тесты .NET Framework из skill threadwork-develop (MSBuild, vstest) — добавляются к разрешённым командам разработки
-const DEV_EXTRA_TOOLS = 'Bash(MSBuild.exe:*) Bash(msbuild:*) Bash(vstest.console.exe:*) Bash(nuget:*) Bash(cd:*) Bash(ls:*) Bash(cat:*)';
+// Чтение Jira/Confluence через коннекторы claude.ai: в режиме -p инструмент вне --allowedTools отклоняется,
+// и агент считал коннектор «не авторизованным». Только чтение — запись (комментарии, переходы, ворклоги) не разрешена.
+const JIRA_READ_TOOLS = ["claude_ai_Atlassian", "claude_ai_Atlassian_MCP"].flatMap((srv) => [
+  "getJiraIssue", "searchJiraIssuesUsingJql", "listJiraIssueComments", "getJiraIssueRemoteIssueLinks", "getAccessibleAtlassianResources",
+  "atlassianUserInfo", "getConfluencePage", "searchConfluenceUsingCql", "searchConfluence", "getConfluenceContent", "search", "fetch",
+].map((t) => `mcp__${srv}__${t}`)).join(" ");
+const DEV_EXTRA_TOOLS = 'Bash(MSBuild.exe:*) Bash(msbuild:*) Bash(vstest.console.exe:*) Bash(nuget:*) Bash(cd:*) Bash(ls:*) Bash(cat:*)' + ' ' + JIRA_READ_TOOLS;
 
 /** Текст skill threadwork-develop без frontmatter: сначала пользовательская версия (~/.claude/skills), потом встроенная. */
 function loadSkill() {
@@ -51,7 +57,7 @@ const REVIEW_ASK_SYSTEM_PROMPT = [
   'Never switch the branch of the main working tree. Report in Russian.',
 ].join(' ');
 
-const REVIEW_TOOLS = 'Bash(glab mr view:*),Bash(glab api:*),Bash(glab mr note:*),Bash(git fetch:*),Bash(git worktree:*),Bash(git remote:*),Bash(git submodule:*),Bash(git checkout --detach:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(git log:*),Bash(jq:*),Bash(grep:*),Bash(cd:*),Read,Grep,Glob';
+const REVIEW_TOOLS = 'Bash(glab mr view:*),Bash(glab api:*),Bash(glab mr note:*),Bash(git fetch:*),Bash(git worktree:*),Bash(git remote:*),Bash(git submodule:*),Bash(git checkout --detach:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(git log:*),Bash(jq:*),Bash(grep:*),Bash(cd:*),Read,Grep,Glob,' + JIRA_READ_TOOLS.replace(/ /g, ',');
 
 const MAX_LOG = 1000;
 const isWin = process.platform === 'win32';
