@@ -6,6 +6,7 @@ function applyTheme(theme) {
   if (win && !win.isDestroyed()) win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1d2125' : '#ffffff');
 }
 const path = require('path');
+const fs = require('fs');
 const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
@@ -293,6 +294,11 @@ function registerIpc() {
   });
   handle('dev:continue', (id, msg) => runner.continue(id, msg));
   handle('cc:sessions', () => require('./ccsessions.cjs').list(new Set(runner.list().map((r) => r.sessionId).filter(Boolean))));
+  handle('cc:models', () => {
+    const home = require('os').homedir();
+    const read = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return {}; } };
+    return require('./logic.cjs').modelCatalog(read(path.join(home, '.claude.json')), read(path.join(home, '.claude', 'settings.json')));
+  });
   handle('cc:attach', (sessionId, key, title) => runner.attachSession(sessionId, key, title));
   handle('dev:stop', (id) => runner.stop(id));
   handle('dev:diff', (id) => runner.diff(id));

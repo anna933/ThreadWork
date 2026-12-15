@@ -113,8 +113,11 @@ async function loadReviews() {
   const queue = await jira.myReviewQueue();
   const boardByKey = L.mapMrsToIssues(lastBoardMrs);
   const items = await gitlab.mapLimit(queue, 4, async (it) => {
-    let list = (boardByKey[it.key] || []).filter((m) => m.state === 'opened');
-    if (!list.length) list = (await gitlab.mrsForKey(it.key)).filter((m) => m.state === 'opened');
+    let all = boardByKey[it.key] || [];
+    let list = all.filter((m) => m.state === 'opened');
+    if (!list.length) { all = await gitlab.mrsForKey(it.key); list = all.filter((m) => m.state === 'opened'); }
+    // открытых MR нет, а смерженные есть — ревьюить нечего, хотя в Jira задача ещё в Code Review
+    if (!list.length && all.some((m) => m.state === 'merged')) return null;
     const det = await gitlab.mapLimit(list, 4, gitlab.mrDetails);
     const f = it.fields;
     return {
@@ -123,6 +126,7 @@ async function loadReviews() {
       mrs: list.map((m, i) => mrView(m, det[i], ctx)),
     };
   });
+  items.splice(0, items.length, ...items.filter(Boolean));
   const keys = new Set(queue.map((q) => q.key));
   const reviewerMrs = await gitlab.reviewerMrs().catch(() => []);
   const extra = (reviewerMrs || []).filter((m) => !L.extractKeys(m.title, m.source_branch).some((k) => keys.has(k)))

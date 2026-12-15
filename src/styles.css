@@ -248,3 +248,14 @@ button.chip { border: none; cursor: pointer; }
 @keyframes agentpulse { 50% { opacity: .35; } }
 .limitsbar-wrap .limitsbar { border-top: none; }
 .limitsbar-wrap { border-top: 1px solid var(--border); }
+
+/* выбор модели и усилия — как меню Claude */
+.mpick { position: relative; display: inline-block; }
+.mpick-btn { white-space: nowrap; }
+.mpick-eff { color: var(--accent, #58a6ff); margin-left: 4px; }
+.mpick-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 50; min-width: 220px; padding: 4px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.mpick-sub { right: calc(100% + 4px); min-width: 180px; }
+.mpick-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.mpick-item:hover, .mpick-item.hover { background: var(--border); }
+.mpick-check { color: var(--accent, #58a6ff); }
+.mpick-sep { height: 1px; margin: 4px 2px; background: var(--border); }

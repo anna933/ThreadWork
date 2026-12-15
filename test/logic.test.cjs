@@ -523,3 +523,13 @@ test('lastEffort and sessionStats read effort of the main session', () => {
   assert.equal(lastEffort(lines), 'high');
   assert.equal(sessionStats(lines).context.effort, 'high');
 });
+
+test('modelCatalog: newest of each family first, the rest as other models', () => {
+  const { modelCatalog } = require('../electron/logic.cjs');
+  const c = modelCatalog({ additionalModelCostsCache: { 'claude-opus-5-5': {}, 'claude-opus-5': {}, 'claude-sonnet-5-5': {}, 'claude-haiku-4-5-20251001': {}, 'claude-haiku-5-5': {}, 'claude-fable-5-2': {}, 'claude-fable-5-1': {} },
+    additionalModelOptionsCache: [{ value: 'cc-update-required-1', disabled: true }] }, { model: 'opus[1m]', effortLevel: 'high' });
+  assert.deepEqual(c.main.map((m) => m.label), ['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5']);
+  assert.deepEqual(c.other.map((m) => m.label), ['Fable 5.1', 'Opus 5', 'Haiku 4.5']);
+  assert.equal(c.defaultModel, 'opus[1m]');
+  assert.equal(c.defaultEffort, 'high');
+});

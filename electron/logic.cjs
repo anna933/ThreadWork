@@ -419,6 +419,34 @@ function lastEffort(text) {
   return effort;
 }
 
+const MODEL_FAMILIES = ['opus', 'fable', 'sonnet', 'haiku'];
+
+/**
+ * Список моделей как в меню Claude: из кэша Claude Code (~/.claude.json: additionalModelCostsCache — модели,
+ * доступные аккаунту; additionalModelOptionsCache — дополнительные) и modelSettings из ~/.claude/settings.json.
+ * main — новейшая модель каждого семейства (Opus, Fable, Sonnet, Haiku), other — остальные, новые сверху.
+ */
+function modelCatalog(claudeJson, ccSettings) {
+  const ids = new Set([
+    ...Object.keys(claudeJson?.additionalModelCostsCache || {}),
+    ...(claudeJson?.additionalModelOptionsCache || []).filter((o) => o && !o.disabled).map((o) => String(o.value || '').replace(/\[[^\]]*\]$/, '')),
+    ...Object.keys(ccSettings?.modelSettings || {}),
+  ]);
+  const models = [];
+  for (const id of ids) {
+    const m = String(id).match(/^claude-(opus|fable|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
+    if (!m) continue;
+    const ver = Number(m[2]) + (m[3] ? Number(m[3]) / 10 : 0);
+    const label = `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}`;
+    if (models.some((x) => x.label === label)) continue;
+    models.push({ id, family: m[1], ver, label });
+  }
+  models.sort((a, b) => b.ver - a.ver || MODEL_FAMILIES.indexOf(a.family) - MODEL_FAMILIES.indexOf(b.family));
+  const main = MODEL_FAMILIES.map((f) => models.find((x) => x.family === f)).filter(Boolean);
+  const other = models.filter((x) => !main.includes(x));
+  return { main, other, defaultModel: ccSettings?.model || '', defaultEffort: ccSettings?.effortLevel || '' };
+}
+
 function sessionStats(text) {
   let context = null;
   let costUsd = 0;
@@ -871,7 +899,7 @@ function matchClaudeAttribute(attrs) {
 }
 
 module.exports = {
-  effortFor, lastEffort,
+  effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, describeTool, branchName,

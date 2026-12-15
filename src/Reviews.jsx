@@ -1,25 +1,6 @@
 import React, { useState } from 'react';
-import { api, Chip, open, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, ApprovalAsks, FindingsAsks } from './ui.jsx';
+import { api, Chip, open, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, ApprovalAsks, FindingsAsks, ModelPicker, modelName } from './ui.jsx';
 import { MrBox } from './Board.jsx';
-
-// Пустое значение — модель по умолчанию из настроек Claude Code (~/.claude/settings.json)
-const REVIEW_MODELS = [
-  ['', 'По умолчанию Claude Code'],
-  ['opus[1m]', 'Opus · 1M контекст'],
-  ['opus', 'Opus'],
-  ['sonnet', 'Sonnet'],
-  ['haiku', 'Haiku — быстро и дёшево'],
-];
-
-// Усилие (effort): чем выше, тем глубже думает модель и тем больше токенов уходит
-export const EFFORTS = [
-  ['', 'По умолчанию Claude Code'],
-  ['low', 'low — дёшево'],
-  ['medium', 'medium'],
-  ['high', 'high'],
-  ['xhigh', 'xhigh'],
-  ['max', 'max — дорого'],
-];
 
 export default function Reviews({ state, board, go, runsByKey = {} }) {
   const [mode, setMode] = useState('review');
@@ -45,13 +26,7 @@ export default function Reviews({ state, board, go, runsByKey = {} }) {
         {(
           <label className="small muted" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
             Модель ревью
-            <select value={model} onChange={(e) => pickModel(e.target.value)}>
-              {REVIEW_MODELS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-            </select>
-            Усилие
-            <select value={effort} onChange={(e) => pickEffort(e.target.value)} title="effort: чем выше, тем больше токенов">
-              {EFFORTS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-            </select>
+            <ModelPicker model={model} effort={effort} onModel={pickModel} onEffort={pickEffort} />
           </label>
         )}
         {mode === 'mine' && (
@@ -142,7 +117,7 @@ function ReviewActions({ i, run, go, model }) {
       {run && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude: {text}</Chip>}
       {todo.length > 0 ? (
         <button className="small" disabled={busy}
-          title={`/mr-review: ${todo.map((m) => m.ref).join(', ')}${skipped.length ? ` · пропущены (ревью не нужно): ${skipped.join(', ')}` : ''} · модель: ${model || 'по умолчанию Claude Code'} · замечания публикуются сразу`}
+          title={`/mr-review: ${todo.map((m) => m.ref).join(', ')}${skipped.length ? ` · пропущены (ревью не нужно): ${skipped.join(', ')}` : ''} · модель: ${model ? modelName(model) : 'по умолчанию Claude Code'} · замечания публикуются сразу`}
           onClick={() => startReview(i, todo, go, model)}>
           {busy ? 'Ревью идёт…' : `▶ Запустить ревью (${todo.length})`}
         </button>

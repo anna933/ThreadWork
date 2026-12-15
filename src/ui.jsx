@@ -325,3 +325,90 @@ export function FixReviewButton({ i, runs = [], go }) {
 export function mrForRunner(m, key, summary) {
   return { key, summary, ref: m.ref, iid: m.iid, projectId: m.projectId, projectPath: m.projectPath, source_branch: m.source_branch, target_branch: m.target_branch, url: m.url };
 }
+
+// Усилие (effort) — подписи как в меню Claude
+export const EFFORT_LABELS = { low: 'Низкий', medium: 'Средний', high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимальный' };
+let modelsCache = null;
+
+/** Метка модели по значению: claude-opus-5-5 → Opus 5.5, opus[1m] → Opus · 1M */
+export function modelName(v, catalog) {
+  if (!v) return '';
+  const all = [...(catalog?.main || []), ...(catalog?.other || [])];
+  const hit = all.find((m) => m.id === v.replace(/\[[^\]]*\]$/, ''));
+  const base = hit ? hit.label : v.replace(/\[[^\]]*\]$/, '').replace(/^claude-/, '');
+  return base.charAt(0).toUpperCase() + base.slice(1) + (/\[1m\]/i.test(v) ? ' · 1M' : '');
+}
+
+/**
+ * Выбор модели и усилия как в Claude: основные модели, «Уровень усилий ›», «Другие модели ›».
+ * Список моделей — из кэша Claude Code (~/.claude.json). Пустое значение — по умолчанию Claude Code.
+ */
+export function ModelPicker({ model, effort, onModel, onEffort }) {
+  const [open, setOpen] = React.useState(false);
+  const [sub, setSub] = React.useState('');
+  const [cat, setCat] = React.useState(modelsCache);
+  const ref = React.useRef(null);
+  React.useEffect(() => { if (!cat) api.ccModels().then((c) => { modelsCache = c; setCat(c); }).catch(() => setCat({ main: [], other: [] })); }, []);
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => { if (ref.current && !ref.current.contains(e.target)) { setOpen(false); setSub(''); } };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  const defModel = cat?.defaultModel ? modelName(cat.defaultModel, cat) : 'Claude Code';
+  const defEffort = cat?.defaultEffort ? EFFORT_LABELS[cat.defaultEffort] || cat.defaultEffort : '';
+  const shownModel = model ? modelName(model, cat) : `по умолчанию (${defModel})`;
+  const shownEffort = effort ? EFFORT_LABELS[effort] || effort : defEffort ? `${defEffort}` : 'по умолчанию';
+  const pick = (fn, v) => { fn(v); setOpen(false); setSub(''); };
+  const isOther = model && (cat?.other || []).some((m) => m.id === model);
+  return (
+    <span className="mpick" ref={ref}>
+      <button className="small mpick-btn" onClick={() => { setOpen(!open); setSub(''); }} title="Модель и уровень усилий (effort) Claude">
+        {shownModel} <span className="mpick-eff">{shownEffort}</span> ▾
+      </button>
+      {open && (
+        <div className="mpick-menu">
+          <div className={`mpick-item${!model ? ' on' : ''}`} onClick={() => pick(onModel, '')} onMouseEnter={() => setSub('')}>
+            <span>По умолчанию <span className="muted">· {defModel}</span></span>{!model && <span className="mpick-check">✓</span>}
+          </div>
+          {(cat?.main || []).map((m) => (
+            <div key={m.id} className={`mpick-item${model === m.id ? ' on' : ''}`} onClick={() => pick(onModel, m.id)} onMouseEnter={() => setSub('')}>
+              <span>{m.label}</span>{model === m.id && <span className="mpick-check">✓</span>}
+            </div>
+          ))}
+          <div className="mpick-sep" />
+          <div className={`mpick-item${sub === 'effort' ? ' hover' : ''}`} onMouseEnter={() => setSub('effort')} onClick={() => setSub('effort')}>
+            <span>Уровень усилий</span><span className="muted">{shownEffort} ›</span>
+          </div>
+          <div className="mpick-sep" />
+          <div className={`mpick-item${sub === 'other' ? ' hover' : ''}`} onMouseEnter={() => setSub('other')} onClick={() => setSub('other')}>
+            <span>Другие модели{isOther ? ` · ${modelName(model, cat)}` : ''}</span><span className="muted">›</span>
+          </div>
+          {sub === 'effort' && (
+            <div className="mpick-menu mpick-sub" style={{ top: 0 }}>
+              <div className={`mpick-item${!effort ? ' on' : ''}`} onClick={() => pick(onEffort, '')}>
+                <span>По умолчанию{defEffort ? <span className="muted"> · {defEffort}</span> : null}</span>{!effort && <span className="mpick-check">✓</span>}
+              </div>
+              {Object.entries(EFFORT_LABELS).map(([v, t]) => (
+                <div key={v} className={`mpick-item${effort === v ? ' on' : ''}`} onClick={() => pick(onEffort, v)}>
+                  <span>{t}</span>{effort === v && <span className="mpick-check">✓</span>}
+                </div>
+              ))}
+              <div className="xs muted" style={{ padding: '4px 10px' }}>выше — глубже и дороже по токенам</div>
+            </div>
+          )}
+          {sub === 'other' && (
+            <div className="mpick-menu mpick-sub" style={{ top: 0 }}>
+              {(cat?.other || []).length === 0 && <div className="xs muted" style={{ padding: '6px 10px' }}>Claude Code не прислал других моделей</div>}
+              {(cat?.other || []).map((m) => (
+                <div key={m.id} className={`mpick-item${model === m.id ? ' on' : ''}`} onClick={() => pick(onModel, m.id)}>
+                  <span>{m.label}</span>{model === m.id && <span className="mpick-check">✓</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
