@@ -83,10 +83,10 @@ function createWindow() {
 }
 
 // ---------- Опрос и уведомления ----------
-let polling = { board: false, reviews: false, feed: false };
+let polling = { board: false, reviews: false };
 // запрос обновления, пришедший во время обновления, не теряем: повторяем сразу после него
 // (иначе второй апрув подряд оставался «решено, апрувнуть?» до следующего опроса)
-const again = { board: false, reviews: false, feed: false };
+const again = { board: false, reviews: false };
 
 async function refreshBoard() {
   if (polling.board) { again.board = true; return; }
@@ -125,27 +125,6 @@ async function refreshReviews() {
   } finally {
     polling.reviews = false;
     if (again.reviews) { again.reviews = false; setImmediate(refreshReviews); }
-  }
-}
-
-let firstFeed = true;
-async function refreshFeed() {
-  if (polling.feed) { again.feed = true; return; }
-  polling.feed = true;
-  try {
-    const f = await data.loadFeed();
-    send('feed', { ok: true, data: f });
-    if (!firstFeed) {
-      for (const it of f.fresh.slice(0, 5)) notify(it.title, it.text, { tab: 'feed', key: it.keys?.[0] });
-      // Новое уведомление с ключом задачи — доска подтягивает свежие данные
-      if (f.fresh.some((x) => x.keys?.length)) refreshBoard();
-    }
-    firstFeed = false;
-  } catch (e) {
-    send('feed', { ok: false, error: e.message });
-  } finally {
-    polling.feed = false;
-    if (again.feed) { again.feed = false; setImmediate(refreshFeed); }
   }
 }
 
@@ -188,7 +167,6 @@ function startPolling() {
   for (const t of timers.splice(0)) clearInterval(t);
   const mins = Math.max(1, Number(store.getSettings().pollMinutes) || 3);
   timers.push(setInterval(() => { refreshBoard(); refreshReviews(); }, mins * 60000));
-  timers.push(setInterval(refreshFeed, 60000));
   timers.push(setInterval(checkDaily, 60000));
   timers.push(setInterval(() => refreshUsage().catch(() => {}), 5 * 60000));
 }
@@ -262,10 +240,8 @@ function registerIpc() {
   handle('refresh', async (what) => {
     if (!what || what === 'board') await refreshBoard();
     if (!what || what === 'reviews') await refreshReviews();
-    if (!what || what === 'feed') await refreshFeed();
     return true;
   });
-  handle('feed:dismiss', async (item) => { await data.dismissFeed(item); return true; });
 
   handle('issue:summary', (key, lang, force) => summary.summarize(key, lang, force));
   handle('issue:transitions', (key) => jira.transitions(key));
@@ -429,7 +405,7 @@ function start() {
   win.webContents.once('did-finish-load', updateBadge); // вопросы, оставшиеся с прошлого запуска приложения
   startPolling();
   win.webContents.once('did-finish-load', async () => {
-    refreshReviews(); refreshFeed();
+    refreshReviews();
     refreshUsage().catch(() => {});
     await refreshBoard();
     checkDaily(); // приложение открыли после 7:00, а отчёта за сегодня нет

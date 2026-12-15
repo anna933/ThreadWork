@@ -101,8 +101,6 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-const todos = () => api('todos?state=pending&per_page=100');
-const markTodoDone = (id) => api(`todos/${id}/mark_as_done`, { method: 'POST' });
 
 /** Мои события (пуши, комментарии, апрувы) после даты YYYY-MM-DD (не включая её). */
 async function events(afterDate) {
@@ -126,4 +124,4 @@ async function myMrsSince(sinceIso) {
   return { created: created || [], merged: merged || [] };
 }
 
-module.exports = { api, me, reset, boardMrs, reviewerMrs, mrsForKey, mrDetails, mapLimit, todos, markTodoDone, events, mr, myMrsSince };
+module.exports = { api, me, reset, boardMrs, reviewerMrs, mrsForKey, mrDetails, mapLimit, events, mr, myMrsSince };

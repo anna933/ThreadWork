@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { api, ago, setGender } from './ui.jsx';
 import Board from './Board.jsx';
 import Reviews from './Reviews.jsx';
-import Feed from './Feed.jsx';
 import Dev from './Dev.jsx';
 import Settings from './Settings.jsx';
 import Daily from './Daily.jsx';
@@ -13,7 +12,6 @@ export default function App() {
   const [tab, setTab] = useState('board');
   const [board, setBoard] = useState({ loading: true });
   const [reviews, setReviews] = useState({ loading: true });
-  const [feed, setFeed] = useState({ loading: true });
   const [daily, setDaily] = useState({ data: [] });
   const [runs, setRuns] = useState([]);
   const [settings, setSettings] = useState(null);
@@ -32,7 +30,6 @@ export default function App() {
       api.onTime(countTime),
       api.onBoard((r) => setBoard(r.ok ? { data: r.data } : (prev) => ({ ...prev, error: r.error, loading: false }))),
       api.onReviews((r) => setReviews(r.ok ? { data: r.data } : (prev) => ({ ...prev, error: r.error, loading: false }))),
-      api.onFeed((r) => setFeed(r.ok ? { data: r.data } : (prev) => ({ ...prev, error: r.error, loading: false }))),
       api.onDevUpdate((r) => setRuns((list) => [r, ...list.filter((x) => x.id !== r.id)])),
       api.onDevRemoved((id) => setRuns((list) => list.filter((x) => x.id !== id))),
       api.onNav((n) => { if (n.tab === 'usage') setUsageOpen(true); else { setTab(n.tab); setFocus(n); } }),
@@ -56,17 +53,10 @@ export default function App() {
     return m;
   }, [runs]);
 
-  const feedByKey = useMemo(() => {
-    const m = {};
-    for (const it of feed.data?.items || []) if (!it.isBot) for (const k of it.keys || []) (m[k] ||= []).push(it);
-    return m;
-  }, [feed.data]);
-
   const reviewCount = (reviews.data?.items || []).reduce((n, i) => n + i.mrs.filter((m) => m.review?.needsAction).length, 0);
   const running = runs.filter((r) => ['running', 'preparing', 'queued'].includes(r.status)).length;
   const waiting = runs.filter((r) => r.needsAnswer || (r.approvalAsks || []).some((a) => a.state === 'ask')
     || (r.findingAsks || []).some((a) => a.state === 'ask')).length;
-  const feedCount = (feed.data?.items || []).filter((x) => !x.isBot).length;
 
   async function refreshAll() {
     setRefreshing(true);
@@ -91,12 +81,10 @@ export default function App() {
           {board.data ? `${board.data.board.name}${board.data.sprint ? ` · ${board.data.sprint.name}` : ''} · ${ago(board.data.loadedAt)}` : ''}
         </span>
         <button className="small" onClick={refreshAll} disabled={refreshing}>{refreshing ? 'Обновляю…' : 'Обновить'}</button>
-        <Tab id="feed" tab={tab} set={setTab} n={feedCount} tone="bad">Лента</Tab>
       </div>
       <div className="content">
-        {tab === 'board' && <Board state={board} runsByKey={runsByKey} feedByKey={feedByKey} settings={settings?.settings} focus={focus} go={go} />}
+        {tab === 'board' && <Board state={board} runsByKey={runsByKey} settings={settings?.settings} focus={focus} go={go} />}
         {tab === 'reviews' && <Reviews state={reviews} board={board.data} go={go} runsByKey={runsByKey} />}
-        {tab === 'feed' && <Feed state={feed} go={go} />}
         {tab === 'dev' && <Dev runs={runs} focus={focus} />}
         {tab === 'time' && <Time go={go} />}
         {tab === 'daily' &&<Daily state={daily} settings={settings?.settings} />}

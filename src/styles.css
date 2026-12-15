@@ -115,7 +115,6 @@ button.chip { border: none; cursor: pointer; }
 .card:hover { border-color: var(--muted); }
 .card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-card); }
 /* состояние задачи — цветная полоса слева (порядок важен: более срочное ниже и перекрывает) */
-.card.hot { border-left: 4px solid var(--violet); }
 .card.st-ok { border-left: 4px solid var(--ok); }
 .card.st-warn { border-left: 4px solid var(--warn); }
 .card.st-bad { border-left: 4px solid var(--bad); }
@@ -134,11 +133,10 @@ button.chip { border: none; cursor: pointer; }
 /* кнопки внизу карточки переносятся на новую строку, а не вылезают за край колонки */
 .card .cardacts { border-top: 1px solid var(--border); padding-top: 6px; flex-wrap: wrap; }
 .card .cardacts button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.quote { font-size: 11px; color: var(--muted); border-left: 2px solid var(--violet); padding-left: 6px; margin-top: 6px; }
 .cardacts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
 
 .drawer { width: clamp(360px, 40vw, 600px); flex: none; border-left: 1px solid var(--border); background: var(--surface); overflow-y: auto; overflow-x: hidden; padding: 14px 16px; }
-.drawer, .mrbox, .thread > div, .quote { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.drawer, .mrbox, .thread > div { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .filepath { display: block; overflow-wrap: anywhere; }
 .summary { font-size: 13px; }
 .summary.stale { opacity: .6; }

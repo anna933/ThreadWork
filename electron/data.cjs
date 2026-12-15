@@ -1,4 +1,4 @@
-// Сборка данных для экранов: доска, ревью, лента.
+// Сборка данных для экранов: доска, ревью.
 const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
@@ -158,40 +158,6 @@ async function loadReviews() {
   return { items, extra, fresh, loadedAt: Date.now() };
 }
 
-/** Лента: todo из GitLab. */
-async function loadFeed() {
-  const s = store.getSettings();
-  const dismissed = new Set(store.getState('feedDismissed', []));
-  const errors = [];
-  const todos = await gitlab.todos().catch((e) => { errors.push(e.message); return []; });
-  const actions = {
-    review_requested: 'запросил(а) ревью', mentioned: 'упомянул(а) тебя', directly_addressed: 'обратился(ась) к тебе',
-    unmergeable: 'MR стал unmergeable', review_submitted: 'оставил(а) ревью', approval_required: 'нужен твой апрув',
-    build_failed: 'упал пайплайн', assigned: 'назначил(а) тебя', marked: 'добавил(а) todo',
-  };
-  const items = [
-    ...(todos || []).map((t) => ({
-      id: `gl:${t.id}`, todoId: t.id, source: 'gitlab', ts: Date.parse(t.created_at),
-      author: t.author?.name, action: t.action_name,
-      title: `${t.author?.name || ''} ${actions[t.action_name] || t.action_name} · ${t.target?.references?.full ? L.shortRef(t.target) : ''}`.trim(),
-      text: String(t.body || '').slice(0, 400), url: t.target_url,
-      keys: L.extractKeys(t.target?.title, t.target?.source_branch, t.body),
-      isBot: (s.gitlab.bots || []).includes(t.author?.username),
-    })),
-  ].filter((x) => !dismissed.has(x.id)).sort((a, b) => b.ts - a.ts);
-  const seen = new Set(store.getState('feedSeen', []));
-  const fresh = items.filter((x) => !seen.has(x.id) && !x.isBot);
-  store.setState('feedSeen', [...new Set([...seen, ...items.map((x) => x.id)])].slice(-3000));
-  return { items, fresh, errors, loadedAt: Date.now() };
-}
-
-async function dismissFeed(item) {
-  if (item.source === 'gitlab' && item.todoId) await gitlab.markTodoDone(item.todoId);
-  const d = store.getState('feedDismissed', []);
-  d.push(item.id);
-  store.setState('feedDismissed', d.slice(-3000));
-}
-
 function getLastBoard() { return lastBoard; }
 
-module.exports = { loadBoard, loadReviews, loadFeed, dismissFeed, getLastBoard, mrView };
+module.exports = { loadBoard, loadReviews, getLastBoard, mrView };

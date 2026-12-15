@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import PlanModal from './Plan.jsx';
 import { ClaudeTimeBox } from './Time.jsx';
-import { api, Bar, Chip, Modal, open, ago, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, plural, renderMd } from './ui.jsx';
+import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, plural, renderMd } from './ui.jsx';
 
 const SEV_ORDER = ['critical', 'major', 'minor', 'trivial'];
 function FindingsChip({ i }) {
@@ -23,7 +23,7 @@ const FILTERS = {
   overEstimate: (i) => i.assignedToMe && i.time.over && i.statusCategory !== 'done',
 };
 
-export default function Board({ state, runsByKey, feedByKey, settings, focus, go }) {
+export default function Board({ state, runsByKey, settings, focus, go }) {
   const [q, setQ] = useState('');
   const [onlyMine, setOnlyMine] = useState(true);
   const [stat, setStat] = useState(null);
@@ -81,7 +81,7 @@ export default function Board({ state, runsByKey, feedByKey, settings, focus, go
               <div className="col" key={c.name}>
                 <h4><span>{c.name}</span><span className="count">{list.length}</span></h4>
                 {list.map((i) => (
-                  <Card key={i.key} i={i} sel={sel === i.key} runs={runsByKey[i.key] || []} mentions={feedByKey[i.key] || []}
+                  <Card key={i.key} i={i} sel={sel === i.key} runs={runsByKey[i.key] || []}
                     onOpen={() => setSel(sel === i.key ? null : i.key)} onStart={() => setStartFor(i)} go={go} />
                 ))}
               </div>
@@ -90,7 +90,7 @@ export default function Board({ state, runsByKey, feedByKey, settings, focus, go
         </div>
       </div>
       {selIssue && (
-        <IssuePanel i={selIssue} runs={runsByKey[selIssue.key] || []} mentions={feedByKey[selIssue.key] || []}
+        <IssuePanel i={selIssue} runs={runsByKey[selIssue.key] || []}
           onClose={() => setSel(null)} onStart={() => setStartFor(selIssue)} go={go} />
       )}
       {startFor && <StartDialog issue={startFor} settings={settings} onClose={() => setStartFor(null)} go={go} />}
@@ -107,7 +107,7 @@ function Stat({ id, n, tone, stat, setStat, children }) {
   );
 }
 
-function Card({ i, sel, runs, mentions, onOpen, onStart, go }) {
+function Card({ i, sel, runs, onOpen, onStart, go }) {
   const conflictMrs = i.mrs.filter((m) => m.mine && m.blockers.some((b) => b.code === 'conflict'));
   const waiting = runs.find((r) => r.needsAnswer);
   const activeRun = waiting || runs.find((r) => ['running', 'preparing', 'queued'].includes(r.status)) || runs[0];
@@ -115,7 +115,7 @@ function Card({ i, sel, runs, mentions, onOpen, onStart, go }) {
   const hasFindings = i.assignedToMe && reviewFindings(i).total > 0;
   const state = cardState(i, conflictMrs, hasFindings, waiting);
   return (
-    <div className={`card ${sel ? 'sel' : ''} ${mentions.length ? 'hot' : ''} ${state ? `st-${state}` : ''}`} onClick={onOpen}>
+    <div className={`card ${sel ? 'sel' : ''} ${state ? `st-${state}` : ''}`} onClick={onOpen}>
       <div className="head">
         <span className="key">{i.key}</span>
         <span className="faint xs">{i.priority}{!i.assignedToMe && i.assignee ? ` · ${i.assignee}` : ''}</span>
@@ -148,9 +148,7 @@ function Card({ i, sel, runs, mentions, onOpen, onStart, go }) {
             Claude ({activeRun.line === 'review' ? 'ревью' : activeRun.line}): {RUN_STATUS[activeRun.status]?.[1]}
           </Chip>
         ))}
-        {mentions.length > 0 && <Chip tone="vio">GitLab · {mentions.length}</Chip>}
       </div>
-      {mentions[0] && <div className="quote">{mentions[0].title}: «{mentions[0].text.slice(0, 120)}»</div>}
       {(conflictMrs.length > 0 || canStart || hasFindings) && (
         <div className="cardacts">
           {hasFindings && <FixReviewButton i={i} runs={runs} go={go} />}
@@ -200,7 +198,7 @@ async function resolveConflict(m, i, go) {
   } catch (e) { alert(e.message); }
 }
 
-function IssuePanel({ i, runs, mentions, onClose, onStart, go }) {
+function IssuePanel({ i, runs, onClose, onStart, go }) {
   const [trans, setTrans] = useState(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setTrans(null); }, [i.key]);
@@ -259,20 +257,6 @@ function IssuePanel({ i, runs, mentions, onClose, onStart, go }) {
         {!i.mrs.length && <div className="muted small">Нет MR в текущем спринте</div>}
         {i.mrs.map((m) => <MrBox key={m.id} m={m} i={i} go={go} />)}
       </div>
-
-      {mentions.length > 0 && (
-        <div className="section">
-          <h5>Упоминания</h5>
-          {mentions.map((x) => (
-            <div key={x.id} className="small" style={{ marginBottom: 6 }}>
-              <Chip tone="or">GitLab</Chip>
-              <b>{x.title}</b> <span className="faint">{ago(x.ts)}</span>
-              <div className="quote">{x.text}</div>
-              {x.url && <button className="link small" onClick={() => open(x.url)}>открыть ↗</button>}
-            </div>
-          ))}
-        </div>
-      )}
 
       <div className="section">
         <h5>Claude</h5>
