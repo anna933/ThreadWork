@@ -122,6 +122,8 @@ export default function Dev({ runs, focus }) {
   const shown = runs.filter((r) => (scope === 'others') === isOthers(r));
   const run = runs.find((r) => r.id === sel && (scope === 'others') === isOthers(r));
   const [attachOpen, setAttachOpen] = useState(false);
+  const working = (others) => runs.filter((r) => isOthers(r) === others && ['running', 'preparing', 'queued'].includes(r.status)).length;
+  const Busy = ({ others }) => { const n = working(others); return n ? <span className="tabbusy" title={`Claude работает: ${n}`}><span className="dot" />{n}</span> : null; };
   const count = (others) => { const l = runs.filter((r) => isOthers(r) === others); const n = l.filter(needsMe).length; return `${l.length}${n ? ` · ❓${n}` : ''}`; };
 
   return (
@@ -129,8 +131,8 @@ export default function Dev({ runs, focus }) {
       <div className="runs">
         <div className="runs-tools">
           <span className="seg">
-            <button className={scope === 'mine' ? 'on' : ''} onClick={() => setScope('mine')}>Мои ({count(false)})</button>
-            <button className={scope === 'others' ? 'on' : ''} onClick={() => setScope('others')} title="Ревью MR коллег">Не мои ({count(true)})</button>
+            <button className={scope === 'mine' ? 'on' : ''} onClick={() => setScope('mine')}>Мои ({count(false)})<Busy others={false} /></button>
+            <button className={scope === 'others' ? 'on' : ''} onClick={() => setScope('others')} title="Ревью MR коллег">Не мои ({count(true)})<Busy others /></button>
           </span>
           <button className="small" onClick={() => setAttachOpen(true)} title="Подключённая сессия появится во вкладке «Мои»">Подключить сессию Claude Code</button>
         </div>

@@ -259,3 +259,6 @@ button.chip { border: none; cursor: pointer; }
 .mpick-item:hover, .mpick-item.hover { background: var(--border); }
 .mpick-check { color: var(--accent, #58a6ff); }
 .mpick-sep { height: 1px; margin: 4px 2px; background: var(--border); }
+/* на вкладках «Мои / Не мои»: сколько запусков Claude сейчас работает */
+.tabbusy { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--accent); font-weight: 600; }
+.tabbusy .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: agentpulse 1.4s ease-in-out infinite; }
