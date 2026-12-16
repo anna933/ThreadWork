@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import PlanModal from './Plan.jsx';
 import { issueSearchText, matchesQuery } from './search.mjs';
 import { ClaudeTimeBox } from './Time.jsx';
-import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd } from './ui.jsx';
+import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd, CopyBtn, mdPlainAll } from './ui.jsx';
 
 const SEV_ORDER = ['critical', 'major', 'minor', 'trivial'];
 function FindingsChip({ i }) {
@@ -277,8 +277,8 @@ function IssuePanel({ i, runs, onClose, onStart, go }) {
 }
 
 const SUMMARY_TEXT = {
-  ru: { title: 'Что нужно сделать', loading: 'Claude пересказывает задачу…', refresh: 'Пересказать заново', original: 'Оригинал описания', empty: 'В задаче нет описания' },
-  en: { title: 'What needs to be done', loading: 'Claude is summarizing the task…', refresh: 'Summarize again', original: 'Original description', empty: 'The task has no description' },
+  ru: { title: 'Что нужно сделать', loading: 'Claude пересказывает задачу…', refresh: 'Пересказать заново', copyAll: 'Копировать всё', original: 'Оригинал описания', empty: 'В задаче нет описания' },
+  en: { title: 'What needs to be done', loading: 'Claude is summarizing the task…', refresh: 'Summarize again', copyAll: 'Copy all', original: 'Original description', empty: 'The task has no description' },
 };
 
 function SummaryBlock({ issueKey }) {
@@ -309,6 +309,7 @@ function SummaryBlock({ issueKey }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
         <h5 style={{ margin: 0 }}>{t.title}</h5>
         <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {fresh && state.summary && <CopyBtn text={mdPlainAll(state.summary)} label={t.copyAll} />}
           {fresh && !state.loading && <button className="link xs" onClick={() => load(true)}>{t.refresh}</button>}
           <span className="seg">
             {['ru', 'en'].map((l) => <button key={l} className={`small ${lang === l ? 'on' : ''}`} onClick={() => switchLang(l)}>{l.toUpperCase()}</button>)}
@@ -317,7 +318,7 @@ function SummaryBlock({ issueKey }) {
       </div>
       {state.loading && !fresh && <div className="muted small">{t.loading}</div>}
       {state.error && <div className="bad small">{state.error}</div>}
-      {fresh && <div className={`summary ${state.loading ? 'stale' : ''}`}>{renderMd(state.summary)}</div>}
+      {fresh && <div className={`summary ${state.loading ? 'stale' : ''}`}>{renderMd(state.summary, { copy: true })}</div>}
       {fresh && state.loading && <div className="muted xs">{t.loading}</div>}
       {fresh && (
         state.description
