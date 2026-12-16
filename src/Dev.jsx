@@ -235,7 +235,8 @@ function RunDetail({ run }) {
           <button className={showTime ? 'primary' : ''} onClick={() => setShowTime((v) => !v)}>Время → Tempo</button>
           {!isReview && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
           {!isReview && !run.imported && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
-          {!isReview && !run.imported && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
+          {/* у подключённой сессии свои ветки появляются после работы с MR (замечания, конфликт) — пушит их человек этой кнопкой */}
+          {!isReview && (!run.imported || run.repos?.length > 0) && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
           <span className="spacer" />
           <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview || run.imported ? 'Убрать из списка' : 'Удалить worktree'}</button>
         </div>

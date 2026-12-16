@@ -656,6 +656,21 @@ function submoduleProjects(gitmodulesText, baseProjectPath = '') {
   return out;
 }
 
+/**
+ * Порядок пуша веток задачи: сначала сабмодули, потом репозитории, которые на них ссылаются.
+ * Иначе указатель сабмодуля в MR родителя какое-то время смотрит на коммит, которого нет на сервере.
+ * gitmodules — { [имя репозитория]: текст его .gitmodules }. Остальной порядок не меняется.
+ */
+function pushOrder(repos, gitmodules = {}) {
+  const list = repos || [];
+  const subs = new Set();
+  for (const parent of list) {
+    const inside = submoduleProjects(gitmodules[parent.name], normalizeRepoUrl(parent.gitlab));
+    for (const x of list) if (x !== parent && inside.includes(normalizeRepoUrl(x.gitlab))) subs.add(x);
+  }
+  return [...list.filter((x) => subs.has(x)), ...list.filter((x) => !subs.has(x))];
+}
+
 // ---------- Время в часовом поясе (для отчёта к дейлику) ----------
 
 /** Части даты в поясе tz: { y, mo, d, h, mi, wd } (wd: 0 = вс). */
@@ -1000,7 +1015,7 @@ module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
-  projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
+  projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress,
 };

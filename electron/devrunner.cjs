@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments } = require('./logic.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
 const MAX_ATTACH_COUNT = 10;
@@ -1066,7 +1066,10 @@ class DevRunner extends EventEmitter {
     if (ACTIVE.includes(r.status)) throw new Error('Агент ещё работает');
     await this.collectGitInfo(r);
     const results = [];
-    for (const repo of r.repos) {
+    // сабмодули (hq.tests) — раньше родителя (hq), чтобы указатель в MR сразу был на существующий коммит
+    const gitmodules = {};
+    for (const x of r.repos) { try { gitmodules[x.name] = fs.readFileSync(path.join(x.worktree, '.gitmodules'), 'utf8'); } catch { /* нет сабмодулей */ } }
+    for (const repo of pushOrder(r.repos, gitmodules)) {
       if (!repo.git?.commits && !repo.git?.unpushed) { results.push(`${repo.name}: нет коммитов — пропущен`); continue; }
       if (repo.git.uncommitted) { results.push(`${repo.name}: есть незакоммиченные изменения — пропущен`); continue; }
       await git(repo.worktree, ['push', '-u', 'origin', repo.branch]);
