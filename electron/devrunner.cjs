@@ -250,7 +250,7 @@ class DevRunner extends EventEmitter {
     return ask;
   }
 
-  /** После запуска плана: план есть и вопросов нет → публикуем сразу (или ждём кнопки, если автопубликация выключена). */
+  /** После запуска плана: план есть и вопросов нет → ждём подтверждения человека кнопкой в чате; сам не публикуем. */
   async handlePlan(r) {
     const text = extractTaskPlan(r.report);
     if (!text) {
@@ -258,10 +258,6 @@ class DevRunner extends EventEmitter {
       return;
     }
     r.planAsk = { text, state: r.needsAnswer ? 'draft' : 'ask', at: Date.now() };
-    if (r.needsAnswer || store.getSettings().dev.planAutoPublish === false) return;
-    try { await this.publishPlan(r.id, true); } catch (e) {
-      this.log(r, { kind: 'error', text: `Jira: план не опубликован — ${e.message}. Можно повторить кнопкой в чате.` });
-    }
   }
 
   /** Папка и доступы сессии плана: рабочая папка запуска, клоны проекта (только чтение), вики. */

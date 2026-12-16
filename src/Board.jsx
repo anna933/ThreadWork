@@ -190,17 +190,17 @@ function statusHint(m, text) {
 }
 
 /** Запуск разработки — только для моих задач, которые ещё не дошли до MR, ревью или тестирования. */
-/** «Составить план»: для любой задачи, в том числе без кода. Без вопросов план уходит комментарием в Jira. */
+/** «Составить план»: для любой задачи, в том числе без кода. В Jira план уходит только по кнопке в чате. */
 function PlanButton({ i, run, go }) {
   const [busy, setBusy] = useState(false);
   const active = run && ['running', 'preparing', 'queued'].includes(run.status);
   async function start() {
-    if (run?.planAsk?.state === 'published' && !confirm(`План ${i.key} уже опубликован в Jira. Составить новый? Без вопросов он тоже уйдёт комментарием.`)) return;
+    if (run?.planAsk?.state === 'published' && !confirm(`План ${i.key} уже опубликован в Jira. Составить новый? Опубликованный комментарий останется.`)) return;
     setBusy(true);
     try { const r = await api.devStartPlan(i.key, i.summary); go('dev', { id: r.id }); } catch (e) { alert(e.message); } finally { setBusy(false); }
   }
   if (active) return <button onClick={() => go('dev', { id: run.id })}>📝 План составляется…</button>;
-  return <button disabled={busy} title="Claude читает задачу, вики и код (только чтение) и составляет план. Если вопросов нет — ThreadWork публикует план комментарием в Jira." onClick={start}>📝 {run ? 'Составить план заново' : 'Составить план'}</button>;
+  return <button disabled={busy} title="Claude читает задачу, вики и код (только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {run ? 'Составить план заново' : 'Составить план'}</button>;
 }
 
 function canStartDev(i) {

@@ -62,7 +62,7 @@ Claude запускается как `claude -p --output-format stream-json --ve
 
 ### План задачи
 
-`startPlan(key)` → запуск `KEY@plan` (`job.kind = 'plan'`), рабочая папка `worktreesDir/KEY-plan` без worktree. `execute`: `jira.getIssue`, `planWorkspace` (пути клонов проекта через `resolveRepoPath`, проект не обязателен), `wikiFor`, `prompts.planPrompt`. Для линии `plan` `spawnClaude` получает `permissionMode: default`, `PLAN_TOOLS` и `--add-dir` на клоны — так же и при ответах в чате. `finish` → `handlePlan`: `extractTaskPlan(report)`; без вопросов `planAsk.state = 'ask'` и при `dev.planAutoPublish` сразу `publishPlan` → `jira.addComment(markdownToJiraWiki(text))`, состояние `published` с `url`. IPC `dev:startPlan`, `dev:publishPlan`; интерфейс — `PlanButton` (Board), `PlanAsk` (ui), счётчик ожидающих учитывает `planAsk.state === 'ask'`.
+`startPlan(key)` → запуск `KEY@plan` (`job.kind = 'plan'`), рабочая папка `worktreesDir/KEY-plan` без worktree. `execute`: `jira.getIssue`, `planWorkspace` (пути клонов проекта через `resolveRepoPath`, проект не обязателен), `wikiFor`, `prompts.planPrompt`. Для линии `plan` `spawnClaude` получает `permissionMode: default`, `PLAN_TOOLS` и `--add-dir` на клоны — так же и при ответах в чате. `finish` → `handlePlan`: `extractTaskPlan(report)`; без вопросов `planAsk.state = 'ask'` (с вопросами — `draft`); по кнопке в чате `publishPlan` → `jira.addComment(markdownToJiraWiki(text))`, состояние `published` с `url`. Сам приложение план не публикует. IPC `dev:startPlan`, `dev:publishPlan`; интерфейс — `PlanButton` (Board), `PlanAsk` (ui), счётчик ожидающих учитывает `planAsk.state === 'ask'`.
 
 ### Исправление замечаний и конфликты
 

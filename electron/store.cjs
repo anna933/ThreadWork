@@ -43,7 +43,6 @@ const DEFAULTS = {
     permissionMode: 'acceptEdits',
     allowedTools: 'Bash(git:*) Bash(glab:*) Bash(dotnet:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(yarn:*) Bash(pnpm:*)',
     extraInstructions: '',
-    planAutoPublish: true, // «Составить план»: план без вопросов сразу публикуется комментарием в Jira
   },
   pollMinutes: 3,
   // Оформление: theme — system | light | dark. Тексты о разработчике всегда нейтральные, без рода.

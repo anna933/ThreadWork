@@ -284,8 +284,8 @@ export function FindingsAsks({ run, compact = false, go }) {
 
 /** Вопрос «Замечаний больше нет — поставить апрув?» с кнопками Да / Нет. compact — строкой для вкладки «Ревью». */
 /**
- * План задачи («Составить план»): пока есть вопросы — черновик; без вопросов ThreadWork публикует его комментарием
- * в Jira сам (или по кнопке, если автопубликация выключена либо не удалась). Агент в Jira не пишет.
+ * План задачи («Составить план»): пока есть вопросы — черновик; без вопросов — кнопка «Опубликовать в Jira»:
+ * комментарий пишет ThreadWork только после подтверждения человека. Агент в Jira не пишет.
  */
 export function PlanAsk({ run }) {
   const a = run?.planAsk;
@@ -301,7 +301,7 @@ export function PlanAsk({ run }) {
       <div className={`bubble ${a.state === 'ask' ? 'ask approve' : ''}`}>
         {a.state === 'ask' && (
           <div className="approve-row">
-            <span>Вопросов нет. Опубликовать план комментарием в Jira?</span>
+            <span>Вопросов нет. Проверь план и опубликуй его комментарием в Jira.</span>
             <span style={{ display: 'inline-flex', gap: 6 }}>
               <button className="small primary" disabled={busy} onClick={() => answer(true)}>Опубликовать в Jira</button>
               <button className="small" disabled={busy} onClick={() => answer(false)}>Не публиковать</button>
