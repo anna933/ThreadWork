@@ -678,3 +678,32 @@ test('поиск по задачам: несколько слов, MR, испо�
   assert.ok(S.matchesQuery(rt, 'тесты'));
   assert.ok(!S.matchesQuery(rt, 'review'));
 });
+
+test('resolveWikiDir: своя папка с WIKI.md, автопоиск в папке с проектами, иначе пусто', () => {
+  const have = (...paths) => (p) => paths.includes(p);
+  assert.equal(L.resolveWikiDir({ configured: 'D:\\wiki\\', reposDir: 'D:\\src', exists: have('D:\\wiki\\WIKI.md') }), 'D:\\wiki');
+  // указанная папка без WIKI.md — не подменяем автопоиском
+  assert.equal(L.resolveWikiDir({ configured: 'D:\\wiki', reposDir: 'D:\\src', exists: have('D:\\src\\hq-llm-wiki\\WIKI.md') }), '');
+  assert.equal(L.resolveWikiDir({ configured: '', reposDir: 'D:\\src', exists: have('D:\\src\\hq-llm-wiki\\WIKI.md') }), 'D:\\src\\hq-llm-wiki');
+  assert.equal(L.resolveWikiDir({ configured: '', reposDir: 'D:\\src', exists: () => false }), '');
+  assert.equal(L.resolveWikiDir({ configured: '  ', reposDir: '', exists: () => true }), '');
+  assert.equal(L.resolveWikiDir({ configured: '/home/u/wiki/', reposDir: '', exists: have('/home/u/wiki/WIKI.md') }), '/home/u/wiki');
+});
+
+test('taskPrompt: секция вики — пути, свои файлы, пуш по настройке; без вики секции нет', () => {
+  const issue = { key: 'NHQ-77', fields: { summary: 'S', issuetype: { name: 'Bug' } } };
+  const repos = [{ name: 'hq', gitlab: 'hq/hq', branch: 'b', base: 'hq' }];
+  const wiki = { dir: 'D:\\src\\hq-llm-wiki', email: 'dev@x.com', push: false };
+  const t = P.taskPrompt({ issue, line: 'hq', repos, dev: {}, skill: 'SKILL', wiki });
+  assert.match(t, /## Вики HQ/);
+  assert.match(t, /D:\/src\/hq-llm-wiki\/\.agents/);
+  assert.match(t, /wiki\/tasks\/task-nhq-77\.md/);
+  assert.match(t, /tasks_dev@x\.com\.md/);
+  assert.match(t, /Вики не пушь/);
+  assert.ok(t.indexOf('## Вики HQ') < t.indexOf('SKILL'), 'секция вики — до текста skill');
+  assert.match(P.taskPrompt({ issue, line: 'hq', repos, dev: {}, wiki: { ...wiki, push: true } }), /push origin main/);
+  const ro = P.taskPrompt({ issue, line: 'hq', repos, dev: {}, wiki: { ...wiki, email: '' } });
+  assert.match(ro, /только читай/);
+  assert.doesNotMatch(ro, /След задачи/);
+  assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos, dev: {} }), /Вики HQ/);
+});

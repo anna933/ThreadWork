@@ -208,6 +208,17 @@ export default function Settings({ initial, onSaved, onUi }) {
             </span>
             <span />
             <span className="xs muted">Пусто — как в /mr-review: внутри клона, в .claude\worktrees\mr-review-&lt;номер&gt;. Указана папка — worktree ревью создаётся в ней: mr-review-&lt;проект&gt;-&lt;номер&gt;. Уже созданные worktree не переносятся.</span>
+            <span>Вики HQ (hq-llm-wiki)</span>
+            <span style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <input type="checkbox" title="Использовать вики в разработке" checked={s.wiki?.enabled !== false} onChange={(e) => setS({ ...s, wiki: { ...s.wiki, enabled: e.target.checked } })} />
+              <input style={{ flex: 1 }} value={s.wiki?.path || ''} placeholder="папка с проектами\hq-llm-wiki" disabled={s.wiki?.enabled === false} onChange={(e) => setS({ ...s, wiki: { ...s.wiki, path: e.target.value } })} />
+              <button className="small" disabled={s.wiki?.enabled === false} onClick={async () => { const d = await api.pickFolder(); if (d) setS({ ...s, wiki: { ...s.wiki, path: d } }); }}>…</button>
+            </span>
+            <span />
+            <span className="xs muted">
+              <label><input type="checkbox" disabled={s.wiki?.enabled === false} checked={!!s.wiki?.push} onChange={(e) => setS({ ...s, wiki: { ...s.wiki, push: e.target.checked } })} /> пушить след задачи в main вики</label>
+              <br />Агент разработки берёт правила фреймворка (CLAUDE.md, .agents) и знания из вики, а после MR пишет страницу задачи и строку в ваш tasks_&lt;email&gt;.md и коммитит только их в main вики. Без галочки коммит остаётся локальным — запушьте сами. Пусто — ищется hq-llm-wiki в папке с проектами.
+            </span>
             <span>Команда claude</span><input value={s.dev.claudePath} onChange={(e) => set('dev.claudePath', e.target.value)} />
             <span>Модель и усилие</span>
             <span><ModelPicker model={s.dev.model} effort={s.dev.effort || ''} onModel={(v) => set('dev.model', v)} onEffort={(v) => set('dev.effort', v)} /></span>

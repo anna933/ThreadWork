@@ -540,6 +540,23 @@ function defaultWorktreesDir({ home, hasD }) {
   return `${h.replace(/[\\/]+$/, '')}${h.includes('/') && !h.includes('\\') ? '/' : '\\'}threadwork-worktrees`;
 }
 
+const joinPath = (base, name) => {
+  const b = String(base).replace(/[\\/]+$/, '');
+  return `${b}${b.includes('\\') || !b.includes('/') ? '\\' : '/'}${name}`;
+};
+
+/**
+ * Папка hq-llm-wiki для агентов: указанная в настройках (если в ней есть WIKI.md),
+ * иначе <папка с проектами>\hq-llm-wiki, если она там есть. Нет вики — ''.
+ */
+function resolveWikiDir({ configured, reposDir, exists }) {
+  const own = String(configured || '').trim().replace(/[\\/]+$/, '');
+  if (own) return exists(joinPath(own, 'WIKI.md')) ? own : '';
+  if (!String(reposDir || '').trim()) return '';
+  const guess = joinPath(reposDir, 'hq-llm-wiki');
+  return exists(joinPath(guess, 'WIKI.md')) ? guess : '';
+}
+
 function devWorktreePath({ inClone, root, repoPath, repoName, key, line }) {
   const norm = (s) => String(s || '').replace(/[\\/]+/g, '/').replace(/\/$/, '');
   if (inClone && repoPath) return `${norm(repoPath)}/.claude/worktrees/${String(`${key}-${line}`).replace(/[^\w.-]+/g, '_')}`;
@@ -982,7 +999,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress,
