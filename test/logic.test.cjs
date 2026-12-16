@@ -857,3 +857,43 @@ test('taskPrompt включает данные задачи через issueLine
   assert.match(lines, /описание задачи/);
   assert.ok(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {} }).includes(lines));
 });
+
+test('chattime: время сообщений, длительность блоков и этапов', async () => {
+  const C = await import('../src/chattime.mjs');
+  const now = new Date(2026, 11, 16, 18, 0).getTime();
+  assert.equal(C.clock(new Date(2026, 11, 16, 9, 5).getTime(), now), '09:05');
+  assert.equal(C.clock(new Date(2026, 11, 15, 23, 59).getTime(), now), '15 дек 23:59');
+  assert.equal(C.clock(new Date(2025, 0, 2, 7, 0).getTime(), now), '2 янв 2025 07:00');
+  assert.equal(C.clock(null, now), '');
+  assert.equal(C.durText(12400), '12 с');
+  assert.equal(C.durText(185000), '3 мин 05 с');
+  assert.equal(C.durText(67 * 60000), '1 ч 07 мин');
+  assert.equal(C.durText(51 * 3600000), '2 дн 3 ч');
+  assert.equal(C.stopwatch(42000), '0:42');
+  assert.equal(C.stopwatch(3725000), '1:02:05');
+  const s = 1000;
+  const T = now;
+  const chat = [
+    { type: 'user', t: T },
+    { type: 'act', items: [{ t: T + 5 * s }, { t: T + 20 * s }] },
+    { type: 'claude', t: T + 30 * s },
+    { type: 'act', items: [{ t: T + 40 * s }] },
+    { type: 'claude', t: T + 60 * s, tEnd: T + 61 * s },
+    { type: 'user', t: T + 361 * s },
+    { type: 'act', items: [{ t: T + 370 * s }, { t: T + 400 * s }] },
+  ];
+  const { chat: out, turnStart } = C.timeChat(chat);
+  assert.equal(out[1].ms, 20 * s, 'блок действий — от моего сообщения до последнего действия');
+  assert.equal(out[3].ms, 10 * s, 'следующий блок — от ответа Claude');
+  assert.equal(out[2].turnMs, undefined, 'промежуточный ответ не подписан');
+  assert.equal(out[4].turnMs, 61 * s, 'этап — до итога хода');
+  assert.equal(out[5].waitMs, 300 * s, 'мой ответ — через 5 минут после конца хода');
+  assert.equal(out[6].turnMs, 39 * s, 'ход без ответа текстом подписан у блока действий');
+  assert.equal(turnStart, T + 361 * s);
+  const open = C.timeChat(chat, { open: true }).chat;
+  assert.equal(open[6].turnMs, undefined, 'идущий ход не подписан — для него живой счётчик');
+  assert.equal(open[4].turnMs, 61 * s);
+  // запуск без моего сообщения: этап считается с первой записи
+  assert.equal(C.timeChat([{ type: 'act', items: [{ t: T + 10 * s }] }, { type: 'claude', t: T + 70 * s }]).chat[1].turnMs, 60 * s);
+  assert.equal(chat[1].ms, undefined, 'исходные сообщения не меняются');
+});

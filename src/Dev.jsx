@@ -4,6 +4,7 @@ import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
+import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
 
 /** Шапка ревью: мой раунд по каждому MR и публикуются ли новые замечания сразу или идут мне на решение. */
 /** claude-opus-5[1m] → Opus 5 · 1M */
@@ -34,9 +35,9 @@ function toChat(log) {
       flushAct();
       const last = out[out.length - 1];
       const meta = { costUsd: e.costUsd, turns: e.turns, isError: e.isError };
+      if (last?.type === 'claude' && last.text.trim() === String(e.text || '').trim()) { last.meta = meta; last.tEnd = e.t; continue; }
       // итог обычно повторяет последний ответ — не дублируем, а подписываем его
-      if (last?.type === 'claude' && last.text.trim() === String(e.text || '').trim()) last.meta = meta;
-      else if (e.text) out.push({ type: 'claude', text: e.text, t: e.t, meta });
+      if (e.text) out.push({ type: 'claude', text: e.text, t: e.t, meta });
       continue;
     }
     act ||= { type: 'act', items: [], errors: 0 };
@@ -54,6 +55,7 @@ function Activity({ a }) {
       <summary>
         ⚙ {a.items.length} {a.items.length === 1 ? 'действие' : a.items.length < 5 ? 'действия' : 'действий'}
         {a.errors ? <span className="bad"> · {a.errors} с ошибкой</span> : null}
+        {a.ms != null && <span title="сколько шёл этот блок действий"> · ⏱ {durText(a.ms)}</span>}
         <span className="faint"> · {String(last.text).split('\n')[0].slice(0, 110)}</span>
       </summary>
       {a.items.map((e, i) => (
@@ -188,7 +190,10 @@ function RunDetail({ run }) {
   // Лог подгружаем при изменении записи (update приходит без лога)
   useEffect(() => { api.devLog(run.id).then(setLog); }, [run.id, run.logSize, run.updatedAt]);
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingAsks(run).length, pendingFindings(run).length, run.planAsk?.state, active]);
-  const chat = toChat(log);
+  const { chat, turnStart } = timeChat(toChat(log), { open: active });
+  // живой счётчик идущего хода
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { if (!active) return; setNow(Date.now()); const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [active]);
 
   const act = (fn) => async () => {
     setNote('');
@@ -253,8 +258,18 @@ function RunDetail({ run }) {
       </div>
       <div className="chat" ref={logRef}>
         {chat.map((m, idx) => {
-          if (m.type === 'act') return <Activity key={idx} a={m} />;
-          if (m.type === 'user') return <div key={idx} className="msg me"><div className="bubble">{m.text}</div></div>;
+          if (m.type === 'act') return (
+            <React.Fragment key={idx}>
+              <Activity a={m} />
+              {m.turnMs != null && <div className="stamp act-stamp">{clock(m.items[m.items.length - 1]?.t)} · <b>этап {durText(m.turnMs)}</b></div>}
+            </React.Fragment>
+          );
+          if (m.type === 'user') return (
+            <div key={idx} className="msg me">
+              <div className="bubble">{m.text}</div>
+              <div className="stamp" title={m.t ? new Date(m.t).toLocaleString() : ''}>{clock(m.t)}{m.waitMs != null && <> · ответ через {durText(m.waitMs)}</>}</div>
+            </div>
+          );
           return (
             <div key={idx} className="msg claude">
               <div className="who">Claude</div>
@@ -264,6 +279,7 @@ function RunDetail({ run }) {
                 {renderMd((isPlan ? m.text.replace(/^=== PLAN ===\s*$[\s\S]*?(?:^=== END PLAN ===\s*$|(?![\s\S]))/gm, '_Английский текст для Jira — в карточке «План задачи» ниже._') : m.text).replace(/^\s*(?:[-*]\s+)?\**QUESTION\**\s*:.*$/gim, '').trim())}
                 {m.meta && m.meta.costUsd != null && <div className="xs faint">${m.meta.costUsd.toFixed(2)} · {m.meta.turns} ходов</div>}
               </div>
+              <div className="stamp" title={m.t ? new Date(m.t).toLocaleString() : ''}>{clock(m.t)}{m.turnMs != null && <> · <b>этап {durText(m.turnMs)}</b></>}</div>
             </div>
           );
         })}
@@ -279,7 +295,7 @@ function RunDetail({ run }) {
         <FindingsAsks run={run} />
         <ApprovalAsks run={run} />
         {!active && <PlanAsk run={run} />}
-        {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…</div>}
+        {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…{turnStart ? <b className="stopwatch" title={`с ${clock(turnStart)}`}>{stopwatch(now - turnStart)}</b> : null}</div>}
       </div>
       <LimitsBar context={run.context} agents={run.agents} procCount={run.procCount} />
       {files.length > 0 && (
