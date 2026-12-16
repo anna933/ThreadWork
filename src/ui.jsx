@@ -6,7 +6,9 @@ export const api = window.api;
  * Мини-markdown: заголовки #/##, списки «- » (с вложенностью по отступу), **жирный**, `код`, _курсив_.
  * Текст выводится как текст React, без HTML.
  */
-export function renderMd(text) {
+export function renderMd(text, opts = {}) {
+  // opts.copy — у каждого пункта и абзаца кнопка «копировать» (видна при наведении), копирует текст без разметки.
+  const copy = (raw) => (opts.copy ? <CopyBtn text={mdPlain(raw)} /> : null);
   const lines = String(text || '').split('\n').map((l) => l.trimEnd());
   const out = [];
   let list = [];
@@ -16,17 +18,48 @@ export function renderMd(text) {
     const m = l.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
     if (m) {
       const depth = Math.min(3, Math.floor(m[1].length / 2));
-      list.push(<li key={idx} style={depth ? { marginLeft: depth * 16, listStyle: 'circle' } : undefined}>{inline(m[2])}</li>);
+      list.push(<li key={idx} style={depth ? { marginLeft: depth * 16, listStyle: 'circle' } : undefined}>{inline(m[2])}{copy(m[2])}</li>);
       return;
     }
     flush();
     const h = l.match(/^(#{1,3})\s+(.*)$/);
     if (h) out.push(h[1].length === 1 ? <h3 key={idx}>{inline(h[2])}</h3> : <h4 key={idx}>{inline(h[2])}</h4>);
-    else out.push(<p key={idx}>{inline(l)}</p>);
+    else out.push(<p key={idx}>{inline(l)}{copy(l)}</p>);
   });
   flush();
   return out;
 }
+
+/** Текст строки без markdown-разметки: **жирный**, `код`, _курсив_. */
+export function mdPlain(s) {
+  return String(s || '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|\s)_([^_]+)_(?=\s|$)/g, '$1$2')
+    .trim();
+}
+
+/** Весь markdown-текст как простой: пункты списков — «- …», заголовки без #, разметка снята. */
+export function mdPlainAll(text) {
+  return String(text || '').split('\n').map((l) => {
+    const m = l.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (m) return `${m[1]}- ${mdPlain(m[2])}`;
+    return mdPlain(l.replace(/^#{1,3}\s+/, ''));
+  }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function CopyBtn({ text, label }) {
+  const [done, setDone] = React.useState(false);
+  async function onCopy(e) {
+    e.stopPropagation();
+    await api.copy(text);
+    setDone(true);
+    setTimeout(() => setDone(false), 1200);
+  }
+  if (label) return <button className="link xs" onClick={onCopy}>{done ? '✓ Скопировано' : label}</button>;
+  return <button className={`copyline ${done ? 'done' : ''}`} title="Копировать" onClick={onCopy}>{done ? '✓' : '⧉'}</button>;
+}
+
 function inline(s) {
   return s.split(/(\*\*[^*]+\*\*|`[^`]+`|(?:^|\s)_[^_]+_(?=\s|$))/g).map((part, k) => {
     if (!part) return null;
