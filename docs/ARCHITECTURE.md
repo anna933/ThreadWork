@@ -12,7 +12,7 @@
 |---|---|
 | `store.cjs` | Настройки (`settings.json`) с умолчаниями, секреты через `safeStorage` (DPAPI), JSON-состояние |
 | `jira.cjs` | Jira REST: доска и спринт (agile API), поиск `/rest/api/3/search/jql` с `nextPageToken`, задача, переходы, ворклоги, changelog; `moveToInProgress` |
-| `gitlab.cjs` | Всё через `glab api`: MR задач, MR, где я ревьюер, обсуждения, апрувы, события. Кэш деталей MR по ключу `id:updated_at:user_notes_count:sha` |
+| `gitlab.cjs` | Всё через `glab api`: MR задач, MR, где я ревьюер, обсуждения, апрувы, события. Кэш обсуждений и последнего коммита MR по ключу `id:updated_at:user_notes_count:sha`; апрувы — отдельно, на каждом опросе (кэш 1 мин) |
 | `data.cjs` | Сборка данных для доски и ревью (`mrView`) |
 | `logic.cjs` | Чистые функции со статусами и разбором — покрыты тестами |
 | `devrunner.cjs` | Запуски Claude Code: разработка, конфликт, исправление замечаний, ревью, публикация решений |

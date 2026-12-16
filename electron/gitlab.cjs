@@ -24,7 +24,7 @@ async function me() {
   if (!cachedUser) cachedUser = await api('user');
   return cachedUser;
 }
-function reset() { cachedUser = null; detailCache.clear(); }
+function reset() { cachedUser = null; detailCache.clear(); approvalsCache.clear(); }
 
 const enc = encodeURIComponent;
 function scopeBase() {
@@ -63,29 +63,47 @@ async function mrsForKey(key) {
   return (list || []).filter((m) => m.state !== 'closed' && re.test(`${m.source_branch} ${m.title}`));
 }
 
-// Детали MR кэшируются по id + updated_at + числу заметок + последнему коммиту:
+// Обсуждения и последний коммит кэшируются по id + updated_at + числу заметок + последнему коммиту:
 // GitLab двигает updated_at не на каждую заметку (в hq!979 заметка 12:09:54, а updated_at 12:09:12),
 // поэтому одного updated_at мало — после ревью статус мог застревать на старом.
+// Апрувы в этот ключ не попадают: снятие и постановка апрува не меняют ни updated_at, ни user_notes_count
+// (у hq!787 слетел апрув, а карточка так и показывала «approved»). Поэтому /approvals спрашиваем на каждом опросе,
+// кэш — только APPROVALS_TTL, чтобы доска и «Ревью» в одном тике не дёргали один MR дважды.
+const APPROVALS_TTL = 60000;
 const detailCache = new Map();
-async function mrDetails(mr) {
-  const ck = `${mr.id}:${mr.updated_at}:${mr.user_notes_count ?? ''}:${mr.sha || ''}`;
-  if (detailCache.has(ck)) return detailCache.get(ck);
-  const base = `projects/${mr.project_id}/merge_requests/${mr.iid}`;
-  const [discussions, approvals, commits] = await Promise.all([
-    api(`${base}/discussions?per_page=100`),
-    api(`${base}/approvals`),
-    api(`${base}/commits?per_page=1`),
-  ]);
-  const d = {
-    discussions: discussions || [],
+const approvalsCache = new Map();
+async function mrApprovals(mr, base) {
+  const c = approvalsCache.get(mr.id);
+  if (c && Date.now() - c.at < APPROVALS_TTL) return c.value;
+  const approvals = await api(`${base}/approvals`);
+  const value = {
     approvals: (approvals?.approved_by || []).map((a) => ({ username: a.user.username, name: a.user.name, approvedAt: a.approved_at || null })),
     approvalsLeft: approvals?.approvals_left ?? null,
-    // время коммита приходит с поясом автора (+04:00) — приводим к UTC, как у заметок и апрувов
-    lastCommitAt: commits?.[0]?.created_at ? new Date(commits[0].created_at).toISOString() : null,
   };
-  for (const k of detailCache.keys()) if (k.startsWith(`${mr.id}:`)) detailCache.delete(k);
-  detailCache.set(ck, d);
-  return d;
+  approvalsCache.set(mr.id, { at: Date.now(), value });
+  return value;
+}
+async function mrDetails(mr) {
+  const base = `projects/${mr.project_id}/merge_requests/${mr.iid}`;
+  const ck = `${mr.id}:${mr.updated_at}:${mr.user_notes_count ?? ''}:${mr.sha || ''}`;
+  let rest = detailCache.get(ck);
+  const [appr] = await Promise.all([
+    mrApprovals(mr, base),
+    rest ? null : (async () => {
+      const [discussions, commits] = await Promise.all([
+        api(`${base}/discussions?per_page=100`),
+        api(`${base}/commits?per_page=1`),
+      ]);
+      rest = {
+        discussions: discussions || [],
+        // время коммита приходит с поясом автора (+04:00) — приводим к UTC, как у заметок и апрувов
+        lastCommitAt: commits?.[0]?.created_at ? new Date(commits[0].created_at).toISOString() : null,
+      };
+      for (const k of detailCache.keys()) if (k.startsWith(`${mr.id}:`)) detailCache.delete(k);
+      detailCache.set(ck, rest);
+    })(),
+  ]);
+  return { ...rest, ...appr };
 }
 
 /** Выполнить fn над элементами с ограничением параллельности. */
