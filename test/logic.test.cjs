@@ -737,3 +737,14 @@ test('minutesUp: время к списанию округляется ввер�
   assert.equal(minutesUp(60001), 2);
   assert.equal(minutesUp(14 * 60000 + 20000), 15);
 });
+
+test('pushOrder: сабмодуль пушится раньше родителя, остальной порядок прежний', () => {
+  const hq = { name: 'hq', gitlab: 'hq/hq' };
+  const tests = { name: 'hq.tests', gitlab: 'hq/hq.tests' };
+  const other = { name: 'core', gitlab: 'hq/core' };
+  const gm = { hq: '[submodule "hq.tests"]\n\tpath = hq.tests\n\turl = ../hq.tests.git\n' };
+  assert.deepEqual(L.pushOrder([hq, other, tests], gm).map((x) => x.name), ['hq.tests', 'hq', 'core']);
+  assert.deepEqual(L.pushOrder([tests, hq], gm).map((x) => x.name), ['hq.tests', 'hq']);
+  assert.deepEqual(L.pushOrder([hq, other], {}).map((x) => x.name), ['hq', 'core']);
+  assert.deepEqual(L.pushOrder(undefined), []);
+});
