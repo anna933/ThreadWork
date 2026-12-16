@@ -700,6 +700,10 @@ test('taskPrompt: секция вики — пути, свои файлы, пу�
   assert.match(t, /wiki\/tasks\/task-nhq-77\.md/);
   assert.match(t, /tasks_dev@x\.com\.md/);
   assert.match(t, /Вики не пушь/);
+  assert.match(t, /log_dev@x\.com\.md/, 'запись в личный лог (§8)');
+  assert.match(t, /commit -m "NHQ-77 Wiki: /, 'коммит как принято в вики');
+  assert.match(t, /grep -l "task-nhq-77" tasks_\*\.md/, 'проверка владельца (§13.2)');
+  assert.match(t, /только главная сессия/);
   assert.ok(t.indexOf('## Вики HQ') < t.indexOf('SKILL'), 'секция вики — до текста skill');
   assert.match(P.taskPrompt({ issue, line: 'hq', repos, dev: {}, wiki: { ...wiki, push: true } }), /push origin main/);
   const ro = P.taskPrompt({ issue, line: 'hq', repos, dev: {}, wiki: { ...wiki, email: '' } });
