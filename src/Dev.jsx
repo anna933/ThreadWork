@@ -3,6 +3,7 @@ import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pend
 import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
+import { isUnread } from './unread.mjs';
 
 /** Шапка ревью: мой раунд по каждому MR и публикуются ли новые замечания сразу или идут мне на решение. */
 /** claude-opus-5[1m] → Opus 5 · 1M */
@@ -111,7 +112,7 @@ function AttachSession({ onClose, onDone }) {
 const isOthers = (r) => r.line === 'review' && !r.self;
 const needsMe = (r) => r.needsAnswer || pendingFindings(r).length > 0 || pendingAsks(r).length > 0;
 
-export default function Dev({ runs, focus }) {
+export default function Dev({ runs, focus, seen, markSeen }) {
   const [sel, setSel] = useState(focus?.id || runs[0]?.id);
   const [scope, setScope] = useState(() => { const f = runs.find((r) => r.id === focus?.id); return f && isOthers(f) ? 'others' : 'mine'; });
   useEffect(() => {
@@ -125,9 +126,12 @@ export default function Dev({ runs, focus }) {
   const shown = inScope.filter((r) => matchesQuery(runSearchText(r), q));
   const run = runs.find((r) => r.id === sel && (scope === 'others') === isOthers(r));
   const [attachOpen, setAttachOpen] = useState(false);
+  const unread = (r) => !!seen && isUnread(r, seen);
+  // открытый чат — прочитан, в том числе когда новый ответ приходит, пока он открыт
+  useEffect(() => { if (run && unread(run)) markSeen(run.id); }, [run?.id, run?.finishedAt, run?.status]);
   const working = (others) => runs.filter((r) => isOthers(r) === others && ['running', 'preparing', 'queued'].includes(r.status)).length;
   const Busy = ({ others }) => { const n = working(others); return n ? <span className="tabbusy" title={`Claude работает: ${n}`}><span className="dot" />{n}</span> : null; };
-  const count = (others) => { const l = runs.filter((r) => isOthers(r) === others); const n = l.filter(needsMe).length; return `${l.length}${n ? ` · ❓${n}` : ''}`; };
+  const count = (others) => { const l = runs.filter((r) => isOthers(r) === others); const n = l.filter(needsMe).length; const u = l.filter(unread).length; return `${l.length}${n ? ` · ❓${n}` : ''}${u ? ` · ●${u}` : ''}`; };
 
   return (
     <>
@@ -148,9 +152,9 @@ export default function Dev({ runs, focus }) {
         {shown.map((r) => {
           const [tone, text] = RUN_STATUS[r.status] || ['neu', r.status];
           return (
-            <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''}`} onClick={() => setSel(r.id)}>
+            <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''} ${unread(r) ? 'unread' : ''}`} onClick={() => setSel(r.id)}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span><span className="key">{r.key}</span> <span className="faint xs">{r.line === 'review' ? 'ревью' : r.imported ? 'Claude Code' : r.line}</span></span>
+                <span>{unread(r) && <span className="newdot" title="Новый ответ Claude — чат ещё не открыт" />}<span className="key">{r.key}</span> <span className="faint xs">{r.line === 'review' ? 'ревью' : r.imported ? 'Claude Code' : r.line}</span></span>
                 {r.needsAnswer ? <Chip tone="bad">❓ ждёт ответа</Chip>
                   : pendingFindings(r).length ? <Chip tone="bad">❓ замечания: решить</Chip>
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>

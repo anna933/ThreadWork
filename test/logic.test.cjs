@@ -382,6 +382,12 @@ test('промпты содержат ключевые инструкции', ()
   assert.match(P.taskPrompt({ issue, line: 'hq', repos, dev: {} }), /glab mr create[\s\S]*QUESTION: /);
   const c = P.conflictPrompt({ key: 'NHQ-1', mr: { ref: 'hq!1', source_branch: 'NHQ-1-hq', target_branch: 'dev' }, repo: { name: 'hq' } });
   assert.match(c, /git merge origin\/dev/);
+  // хук GitLab: коммит должен начинаться с ключа задачи — «Merge origin/hq into …» отклонялся при push
+  assert.equal(P.mergeCommitMsg('NHQ-1', { target_branch: 'dev', source_branch: 'NHQ-1-hq' }), "NHQ-1 Merge branch 'dev' into NHQ-1-hq");
+  assert.ok(c.includes("`NHQ-1 Merge branch 'dev' into NHQ-1-hq`"));
+  // тот же шаблон, что у pre-receive хука hq/hq
+  assert.match(P.mergeCommitMsg('NHQ-6940', { target_branch: 'hq', source_branch: 'NHQ-6940-hq' }), /(^(NHQ|SAM|PG|NB)-\d+.+|^Merge.+(branch|tag).+into.+|^Revert.+)/m);
+  assert.ok(P.reviewFixPrompt({ key: 'NHQ-1', host: 'git.x', me: 'me', items: [{ mr: { ref: 'hq!1', target_branch: 'dev', source_branch: 'NHQ-1-hq' }, repo: { name: 'hq' }, threads: [], conflict: true }] }).includes("NHQ-1 Merge branch 'dev' into NHQ-1-hq"));
   const th = P.threadsPrompt({ key: 'NHQ-1', mr: { ref: 'hq!1', source_branch: 'b' }, repo: { name: 'hq' }, threads: [{ authorName: 'Duo', body: 'use async', file: 'a.cs', line: 3 }] });
   assert.match(th, /a\.cs:3/);
   assert.match(th, /> use async/);
@@ -778,4 +784,19 @@ test('pushOrder: сабмодуль пушится раньше родителя
   assert.deepEqual(L.pushOrder([tests, hq], gm).map((x) => x.name), ['hq.tests', 'hq']);
   assert.deepEqual(L.pushOrder([hq, other], {}).map((x) => x.name), ['hq', 'core']);
   assert.deepEqual(L.pushOrder(undefined), []);
+});
+
+test('unread: новый ответ Claude после последнего открытия чата', async () => {
+  const U = await import('../src/unread.mjs');
+  const done = { id: 'A@hq', status: 'done', finishedAt: 2000 };
+  assert.equal(U.isUnread(done, {}), true, 'никогда не открывали');
+  assert.equal(U.isUnread(done, { 'A@hq': 1500 }), true, 'ответ пришёл после открытия');
+  assert.equal(U.isUnread(done, { 'A@hq': 2500 }), false, 'открыли после ответа');
+  assert.equal(U.isUnread({ ...done, status: 'running' }, {}), false, 'пока работает — не помечаем');
+  assert.equal(U.isUnread({ id: 'B', status: 'idle' }, {}), false, 'ходов ещё не было');
+  // первый запуск: всё уже законченное — прочитано, но не откатываем более позднюю отметку
+  const seeded = U.seedSeen([done, { id: 'C', finishedAt: 100 }, { id: 'D' }], { C: 300 });
+  assert.deepEqual(seeded, { 'A@hq': 2000, C: 300 });
+  assert.equal(U.isUnread(done, seeded), false);
+  assert.deepEqual(U.pruneSeen([done], { 'A@hq': 1, gone: 2 }), { 'A@hq': 1 });
 });

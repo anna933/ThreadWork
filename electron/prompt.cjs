@@ -17,6 +17,15 @@ const CONFLICT_CHECK = [
   '- ошибки сборки и тестов, не связанные с конфликтными файлами, не чини — перечисли их в отчёте. Чини только то, что сломало само слияние.',
 ].join(' ');
 
+/**
+ * Сообщение merge-коммита после конфликта. Хук GitLab принимает только коммиты, которые начинаются с ключа задачи
+ * или вида «Merge … branch … into …»; «Merge origin/hq into …» (без слова branch) отклоняется при push.
+ */
+function mergeCommitMsg(key, mr) {
+  return `${key} Merge branch '${mr.target_branch}' into ${mr.source_branch}`;
+}
+const mergeCommitRule = (key, mr) => `Сообщение merge-коммита — ровно \`${mergeCommitMsg(key, mr)}\` (\`git commit -m "…"\`, не своё: хук GitLab отклоняет push коммита, который не начинается с ключа задачи).`;
+
 const COMMON_RULES = [
   'Параллельно в других папках могут работать другие агенты над другими задачами — не трогай ничего вне своей папки и своих worktree.',
   'Не пушь и не создавай MR: это сделает человек кнопкой после проверки.',
@@ -140,7 +149,7 @@ function conflictPrompt({ key, mr, repo, summary }) {
     '1. `git fetch origin` и `git merge origin/' + mr.target_branch + '` (именно merge, не rebase — чтобы не нужен был force-push).',
     '2. Разреши конфликты, сохранив смысл обеих сторон: изменения задачи и то, что пришло в целевую ветку. Если сторону выбрать нельзя без человека — выбери наиболее безопасный вариант и опиши в отчёте.',
     `3. ${CONFLICT_CHECK}`,
-    '4. Закоммить merge-коммит.',
+    `4. Закоммить merge-коммит. ${mergeCommitRule(key, mr)}`,
     ...COMMON_RULES.map((r) => `- ${r}`),
     '',
     'В конце коротко: какие файлы конфликтовали, как разрешено, что проверено (сборка/тесты или почему не запускались).',
@@ -203,7 +212,7 @@ function reviewFixPrompt({ key, items, host, me, components }) {
   L.push('## Как работать');
   L.push('1. В каждой подпапке сначала `git pull --ff-only`, чтобы быть на последнем коммите ветки MR.');
   for (const it of conflicts) {
-    L.push(`   Конфликт в \`${it.repo.name}/\`: \`git fetch origin\` и \`git merge origin/${it.mr.target_branch}\` (именно merge, не rebase — чтобы не нужен был force-push); разреши конфликты, сохранив смысл обеих сторон; закоммить merge-коммит. Проверка слияния — по правилу ниже, а не полная сборка. Если сторону нельзя выбрать без человека — выбери самый безопасный вариант и опиши в отчёте.`);
+    L.push(`   Конфликт в \`${it.repo.name}/\`: \`git fetch origin\` и \`git merge origin/${it.mr.target_branch}\` (именно merge, не rebase — чтобы не нужен был force-push); разреши конфликты, сохранив смысл обеих сторон; закоммить merge-коммит. ${mergeCommitRule(key, it.mr)} Проверка слияния — по правилу ниже, а не полная сборка. Если сторону нельзя выбрать без человека — выбери самый безопасный вариант и опиши в отчёте.`);
     L.push(`   ${CONFLICT_CHECK}`);
     if (it.repo.submoduleOf) L.push(`   \`${it.repo.name}\` — сабмодуль \`${it.repo.submoduleOf}\`: после merge-коммита и push проверь, на какой коммит этого сабмодуля указывает MR \`${it.repo.submoduleOf}\` задачи; если он пинит старый коммит ветки — передвинь указатель на новый (отдельным коммитом в \`${it.repo.submoduleOf}\`) и скажи об этом в отчёте.`);
   }
@@ -264,4 +273,4 @@ function reviewWorktreeSection(wt) {
   ].join('\n');
 }
 
-module.exports = { CONFLICT_CHECK, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };
+module.exports = { CONFLICT_CHECK, mergeCommitMsg, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };

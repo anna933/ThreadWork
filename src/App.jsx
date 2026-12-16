@@ -7,6 +7,7 @@ import Settings from './Settings.jsx';
 import Daily from './Daily.jsx';
 import Time from './Time.jsx';
 import UsageWidget from './Usage.jsx';
+import { isUnread, seedSeen, pruneSeen } from './unread.mjs';
 
 export default function App() {
   const [tab, setTab] = useState('board');
@@ -19,10 +20,14 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [timePending, setTimePending] = useState(0);
+  // когда каждый чат последний раз был открыт «Разработки»: { [runId]: ms } — для пометки новых ответов
+  const [seen, setSeen] = useState(() => { try { return JSON.parse(localStorage.getItem('devSeen')); } catch { return null; } });
+  useEffect(() => { if (seen) localStorage.setItem('devSeen', JSON.stringify(seen)); }, [seen]);
+  const markSeen = (id) => setSeen((s) => ({ ...(s || {}), [id]: Date.now() }));
 
   useEffect(() => {
     api.getSettings().then(setSettings);
-    api.devList().then(setRuns);
+    api.devList().then((list) => { setRuns(list); setSeen((s) => (s ? pruneSeen(list, s) : seedSeen(list, {}))); });
     api.dailyList().then((d) => setDaily({ data: d }));
     const countTime = (l) => setTimePending(l.pending.filter((p) => p.ms >= 30000).length);
     api.timeList().then(countTime);
@@ -55,6 +60,7 @@ export default function App() {
   const running = runs.filter((r) => ['running', 'preparing', 'queued'].includes(r.status)).length;
   const waiting = runs.filter((r) => r.needsAnswer || (r.approvalAsks || []).some((a) => a.state === 'ask')
     || (r.findingAsks || []).some((a) => a.state === 'ask')).length;
+  const unread = seen ? runs.filter((r) => isUnread(r, seen)).length : 0;
 
   async function refreshAll() {
     setRefreshing(true);
@@ -69,7 +75,7 @@ export default function App() {
         <span className="brand">ThreadWork</span>
         <Tab id="board" tab={tab} set={setTab}>Доска</Tab>
         <Tab id="reviews" tab={tab} set={setTab} n={reviewCount} tone="bad">Ревью</Tab>
-        <Tab id="dev" tab={tab} set={setTab} n={running} tone="acc" extra={waiting ? <span className="badge c-bad" title="Claude ждёт ответа">❓ {waiting}</span> : null}>Разработка</Tab>
+        <Tab id="dev" tab={tab} set={setTab} n={running} tone="acc" extra={<>{waiting ? <span className="badge c-bad" title="Claude ждёт ответа">❓ {waiting}</span> : null}{unread ? <span className="badge c-acc" title="Новые ответы Claude в чатах, которые ещё не открыты">● {unread}</span> : null}</>}>Разработка</Tab>
         <Tab id="daily" tab={tab} set={setTab}>Дейлик</Tab>
         <Tab id="time" tab={tab} set={setTab} n={timePending} tone="acc">Время</Tab>
         <Tab id="settings" tab={tab} set={setTab}>Настройки</Tab>
@@ -83,7 +89,7 @@ export default function App() {
       <div className="content">
         {tab === 'board' && <Board state={board} runsByKey={runsByKey} settings={settings?.settings} focus={focus} go={go} />}
         {tab === 'reviews' && <Reviews state={reviews} board={board.data} go={go} runsByKey={runsByKey} />}
-        {tab === 'dev' && <Dev runs={runs} focus={focus} />}
+        {tab === 'dev' && <Dev runs={runs} focus={focus} seen={seen} markSeen={markSeen} />}
         {tab === 'time' && <Time go={go} />}
         {tab === 'daily' &&<Daily state={daily} settings={settings?.settings} />}
         {tab === 'settings' && <Settings initial={settings} onSaved={(s) => { setSettings(s); api.refresh(); }} onUi={setSettings} />}
