@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, effortFor, lastEffort, safeFileName, withAttachments } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments } = require('./logic.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
 const MAX_ATTACH_COUNT = 10;
@@ -606,9 +606,12 @@ class DevRunner extends EventEmitter {
       }
       const skill = loadSkill();
       if (!skill) this.log(r, { kind: 'error', text: 'Skill threadwork-develop не найден — работаю по краткой инструкции' });
+      const wiki = await this.wikiFor(settings);
+      r.wikiDir = wiki?.dir || null; // папка вики открыта и продолжениям этой сессии (чат, замечания)
+      if (wiki) this.log(r, { kind: 'info', text: `Вики: ${wiki.dir} — правила фреймворка и знания оттуда${wiki.email ? `; след задачи — коммит в main вики${wiki.push ? ' с пушем' : ' без пуша'}` : '; git user.email в вики не задан — только чтение'}` });
       prompt = prompts.taskPrompt({
         issue, line: r.line, repos: r.repos.filter((x) => job.repoNames.includes(x.name)), dev: settings.dev,
-        skill, answers: job.answers, model: job.model,
+        skill, answers: job.answers, model: job.model, wiki,
       });
       resume = false; // новая разработка — новая сессия
     } else if (job.kind === 'conflict' || job.kind === 'threads') {
@@ -821,6 +824,17 @@ class DevRunner extends EventEmitter {
     this.pump();
   }
 
+  /** Вики hq-llm-wiki для разработки: { dir, email, push } или null (выключена в настройках или папки нет). */
+  async wikiFor(settings) {
+    const w = settings.wiki || {};
+    if (w.enabled === false) return null;
+    const dir = resolveWikiDir({ configured: w.path, reposDir: settings.review?.reposDir, exists: fs.existsSync });
+    if (!dir) return null;
+    // ключ личных файлов вики (tasks_<email>.md) — git user.email в нижнем регистре, как велит WIKI.md
+    const email = (await git(dir, ['config', 'user.email']).catch(() => '')).trim().toLowerCase();
+    return { dir, email, push: !!w.push };
+  }
+
   /** Создать (или переиспользовать) worktree репозитория внутри папки задачи. */
   /**
    * Локальный git-клон репозитория из настроек. Если по пути лежит другой репозиторий (например, у hq.tests
@@ -931,7 +945,9 @@ class DevRunner extends EventEmitter {
     const cwd = opts.cwd || r.cwd || r.dir;
     // worktree вне рабочей папки (внутри клона или ветка уже была открыта в другом месте) — открываем агенту доступ
     const outside = (r.repos || []).map((x) => x.worktree).filter((w) => w && !isUnder(w, [cwd]));
-    for (const d of new Set([...(opts.addDirs || []), ...outside])) args.push('--add-dir', d);
+    // вики (hq-llm-wiki) — всем сессиям разработки этой задачи; ревью её не получает (у него свои addDirs и cwd)
+    const wiki = r.line !== 'review' && r.wikiDir && fs.existsSync(r.wikiDir) ? [r.wikiDir] : [];
+    for (const d of new Set([...(opts.addDirs || []), ...outside, ...wiki])) args.push('--add-dir', d);
     if (resume && r.sessionId) args.push('--resume', r.sessionId);
     // сессии Claude ищутся по пути папки: если временный клон ревью уже удалён, пустая папка с тем же путём позволит продолжить
     if (resume && r.sessionId && cwd && !fs.existsSync(cwd)) { try { fs.mkdirSync(cwd, { recursive: true }); } catch { /* ignore */ } }

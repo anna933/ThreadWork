@@ -23,6 +23,8 @@ Develop one Jira ticket from "Open" to an open merge request, on your own, the w
 
 ThreadWork passes in the prompt: the ticket (summary, type, priority, status, description, newest comments, links, parent, subtasks), the workspace layout (one subfolder per repository, each a git worktree on the task branch, with its base branch), the line (`hq` / `dev`), and optionally answers to earlier questions and the model chosen by the planning analysis.
 
+If the prompt has a `## Вики HQ` section, the team wiki `hq-llm-wiki` is open to you: read the framework rules (`CLAUDE.md`, `.agents/**`) from there instead of the older copy under `master/`, start exploring from its pages, and after the MR leave the task trace in it exactly as that section says.
+
 Run by hand without ThreadWork: get the ticket with the Atlassian MCP `getJiraIssue` (`summary, description, status, issuetype, comment, issuelinks, attachment`) or with curl and `~/.config/atlassian/netevia.credentials` as `/task-fetch` describes; work in the current branch's worktree.
 
 **Newest Jira comments override the description** (BA clarifications live there).

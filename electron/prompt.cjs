@@ -14,10 +14,42 @@ const COMMON_RULES = [
 ];
 
 /**
- * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
- * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом.
+ * Секция про hq-llm-wiki: правила фреймворка — из вики (копия в master/ устарела), знания — из её страниц,
+ * в конце — след задачи (страница + хук) и коммит только своих файлов в main вики. wiki: { dir, email, push }
  */
-function taskPrompt({ issue, line, repos, dev, skill, answers, model }) {
+function wikiSection({ dir, email, push }, key) {
+  const W = String(dir).replace(/\\/g, '/');
+  const k = String(key).toLowerCase();
+  const L = [
+    '## Вики HQ (hq-llm-wiki)',
+    `Вики команды и актуальный фреймворк агентов: \`${W}\` (доступ к папке открыт). Копия фреймворка в \`master/CLAUDE.md\` и \`master/.agents/**\` устарела — эта секция важнее путей в skill.`,
+    `- **Правила.** Где skill велит читать \`master/CLAUDE.md\` или \`master/.agents/...\`, читай \`${W}/CLAUDE.md\` и \`${W}/.agents/...\` (тот же путь от корня); файла нет в вики — бери из master. Команды и хуки вики (\`.claude/**\`), \`hq-repo.local\` и \`$HQ_ROOT\` не используй: код задачи — только в worktree выше.`,
+    `- **Знания.** Перед исследованием прочитай \`${W}/index.md\`, страницу задачи \`${W}/wiki/tasks/task-${k}.md\` (если есть) и подходящие страницы \`wiki/entities/\` и \`wiki/concepts/\` — начинай исследование кода с них. Устройство вики — \`${W}/WIKI.md\`.`,
+  ];
+  if (!email) {
+    L.push('- **Запись.** В вики не задан `git config user.email` — ничего в неё не пиши, только читай; скажи об этом в отчёте.');
+    return L.join('\n');
+  }
+  L.push(
+    '- **След задачи** — после создания MR, до финального отчёта (WIKI.md §13):',
+    `  1. \`wiki/tasks/task-${k}.md\` по шаблону \`templates/task.md\`: owner \`${email}\`, status \`in-progress\` (MR открыт), created/updated — сегодняшняя дата; коротко: анализ, решения, изменённые файлы, ссылки на тикет и MR. Страница уже есть — дополни её и обнови \`updated\`.`,
+    `  2. Хук-строка в \`tasks_${email}.md\` по формату §13.3 (файла нет — создай с заголовком оттуда; хук уже есть — обнови, не дублируй). Чужие \`tasks_*\` и \`log_*\` не трогай.`,
+    '  3. Долговременные факты о коде (с `путь:строка`) — в уже существующие страницы `wiki/entities/` / `wiki/concepts/`, обнови их `updated`; новые страницы не создавай.',
+    '  4. Тикет — только ссылкой. Никаких выгрузок и вложений Jira, данных мерчантов, MID, банковских реквизитов, строк подключения и секретов.',
+    `  5. Коммит только своих файлов. \`git -C "${W}" branch --show-current\` должен показать \`main\` — иначе ничего не коммить и скажи в отчёте. Затем \`git -C "${W}" add -- <файлы>\` и \`git -C "${W}" commit -m "${key}: task trace" -- <файлы>\`. У разработчика в вики бывают свои незакоммиченные файлы, параллельно пишут другие агенты: не переключай ветку, не делай stash/reset/checkout, чужое не добавляй; занят \`index.lock\` — подожди и повтори.`,
+    push
+      ? `  6. Пуш: \`git -C "${W}" pull --rebase origin main\`, затем \`git -C "${W}" push origin main\` (без --force). Не вышло — оставь коммит локальным и скажи в отчёте.`
+      : '  6. Вики не пушь — разработчик запушит сам. В отчёте напиши, что закоммичено в вики.',
+    'Если работа остановлена вопросом (QUESTION) — в вики пока ничего не пиши.',
+  );
+  return L.join('\n');
+}
+
+/**
+ * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
+ * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом; wiki — { dir, email, push } или null.
+ */
+function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki }) {
   const f = issue.fields || {};
   const L = [];
   L.push(`Разработай задачу Jira ${issue.key}: ${f.summary}`);
@@ -44,6 +76,7 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model }) {
   if (answers?.trim()) L.push('', '## Ответы разработчика на вопросы по задаче', answers.trim(), 'Считай их частью требований (они важнее описания).');
   if (model) L.push('', `Модель для разработки выбрана анализом задач: ${model}. Модели субагентов по фазам — по матрице models.md, как велит skill.`);
   if (dev.extraInstructions?.trim()) L.push('', '## Дополнительные указания', dev.extraInstructions.trim());
+  if (wiki?.dir) L.push('', wikiSection(wiki, issue.key));
   if (skill) {
     L.push('', '---', '', 'Выполни задачу по skill `threadwork-develop` — его текст ниже, следуй ему полностью: шаги, readiness gate, тесты, push и создание MR.', '', skill);
   } else {
@@ -184,4 +217,4 @@ function reviewWorktreeSection(wt) {
   ].join('\n');
 }
 
-module.exports = { taskPrompt, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };
+module.exports = { taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };
