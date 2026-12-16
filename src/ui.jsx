@@ -230,7 +230,8 @@ export function OpenAllMrsButton({ mrs }) {
 /** Запуск ждёт меня: вопрос агента, «ставить ли апрув» или «публиковать ли новые замечания». */
 export const pendingAsks = (r) => (r?.approvalAsks || []).filter((a) => a.state === 'ask');
 export const pendingFindings = (r) => (r?.findingAsks || []).filter((a) => a.state === 'ask');
-export const runWaits = (r) => !!r?.needsAnswer || pendingAsks(r).length > 0 || pendingFindings(r).length > 0;
+export const pendingPlan = (r) => r?.planAsk?.state === 'ask';
+export const runWaits = (r) => !!r?.needsAnswer || pendingAsks(r).length > 0 || pendingFindings(r).length > 0 || pendingPlan(r);
 
 /**
  * Раунд 3+ ревью: новые замечания пришли мне на решение — отмечаю, какие публиковать.
@@ -282,6 +283,44 @@ export function FindingsAsks({ run, compact = false, go }) {
 }
 
 /** Вопрос «Замечаний больше нет — поставить апрув?» с кнопками Да / Нет. compact — строкой для вкладки «Ревью». */
+/**
+ * План задачи («Составить план»): пока есть вопросы — черновик; без вопросов ThreadWork публикует его комментарием
+ * в Jira сам (или по кнопке, если автопубликация выключена либо не удалась). Агент в Jira не пишет.
+ */
+export function PlanAsk({ run }) {
+  const a = run?.planAsk;
+  const [busy, setBusy] = React.useState(false);
+  if (!a || a.state === 'draft') return null;
+  async function answer(yes) {
+    setBusy(true);
+    try { await api.devPublishPlan(run.id, yes); } catch (e) { alert(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="msg claude">
+      <div className="who">План задачи {run.key}</div>
+      <div className={`bubble ${a.state === 'ask' ? 'ask approve' : ''}`}>
+        {a.state === 'ask' && (
+          <div className="approve-row">
+            <span>Вопросов нет. Опубликовать план комментарием в Jira?</span>
+            <span style={{ display: 'inline-flex', gap: 6 }}>
+              <button className="small primary" disabled={busy} onClick={() => answer(true)}>Опубликовать в Jira</button>
+              <button className="small" disabled={busy} onClick={() => answer(false)}>Не публиковать</button>
+            </span>
+          </div>
+        )}
+        {a.state === 'published' && (
+          <div className="xs" style={{ marginBottom: 4 }}>✓ Опубликовано в Jira{a.url && <> · <a href="#" onClick={(e) => { e.preventDefault(); open(a.url); }}>открыть комментарий</a></>}</div>
+        )}
+        {a.state === 'declined' && <div className="xs muted" style={{ marginBottom: 4 }}>В Jira не публиковался</div>}
+        <details open={a.state === 'ask'}>
+          <summary className="xs">Текст плана</summary>
+          {renderMd(a.text)}
+        </details>
+      </div>
+    </div>
+  );
+}
+
 export function ApprovalAsks({ run, compact = false }) {
   const asks = pendingAsks(run);
   const [busy, setBusy] = React.useState('');

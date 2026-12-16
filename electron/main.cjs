@@ -62,7 +62,7 @@ let lastWaiting = 0;
 function updateBadge() {
   if (!win || win.isDestroyed()) return;
   const waiting = runner.list().filter((r) => r.needsAnswer || (r.approvalAsks || []).some((a) => a.state === 'ask')
-    || (r.findingAsks || []).some((a) => a.state === 'ask')).length;
+    || (r.findingAsks || []).some((a) => a.state === 'ask') || r.planAsk?.state === 'ask').length;
   win.setOverlayIcon(waiting ? redDot() : null, waiting ? `Claude ждёт ответа: ${waiting}` : '');
   app.setBadgeCount(waiting); // macOS / Linux; на Windows — overlay выше
   if (waiting > lastWaiting && !win.isFocused()) win.flashFrame(true);
@@ -257,6 +257,8 @@ function registerIpc() {
   handle('dev:list', () => runner.list().map((r) => runner.summary(r)));
   handle('dev:log', (id) => runner.fullLog(id));
   handle('dev:startTask', (key, lines, repos, summary) => runner.startTask(key, lines, repos, summary));
+  handle('dev:startPlan', (key, summary) => runner.startPlan(key, summary));
+  handle('dev:publishPlan', async (id, yes) => { const res = await runner.publishPlan(id, !!yes); updateBadge(); return res; });
   handle('dev:conflict', (mr) => runner.resolveConflict(mr));
   handle('dev:threads', (mr, threads, conflict) => runner.fixThreads(mr, threads, conflict));
   handle('dev:review', (key, summary, mrs, model, self, effort) => runner.startReview(key, summary, mrs, model, self, effort));
@@ -387,6 +389,10 @@ function start() {
         notify(`Ревью ${r.key} завершено — ${t}`, body, { tab: 'dev', id: r.id });
       }
       refreshReviews();
+    } else if (r.line === 'plan' && !r.needsAnswer && r.planAsk) {
+      const a = r.planAsk;
+      notify(a.state === 'published' ? `План ${r.key} опубликован в Jira` : `План ${r.key} готов — опубликовать в Jira?`,
+        a.text.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.slice(0, 200) || '', { tab: 'dev', id: r.id });
     } else if (r.needsAnswer) {
       const q = r.questions || [];
       notify(`Claude ждёт ответа: ${r.key}${q.length > 1 ? ` (${q.length} вопроса)` : ''}`, q[0] || 'Открой запуск во вкладке «Разработка»', { tab: 'dev', id: r.id });

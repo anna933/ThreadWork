@@ -59,7 +59,7 @@ export default function App() {
   const reviewCount = (reviews.data?.items || []).reduce((n, i) => n + i.mrs.filter((m) => m.review?.needsAction).length, 0);
   const running = runs.filter((r) => ['running', 'preparing', 'queued'].includes(r.status)).length;
   const waiting = runs.filter((r) => r.needsAnswer || (r.approvalAsks || []).some((a) => a.state === 'ask')
-    || (r.findingAsks || []).some((a) => a.state === 'ask')).length;
+    || (r.findingAsks || []).some((a) => a.state === 'ask') || r.planAsk?.state === 'ask').length;
   const unread = seen ? runs.filter((r) => isUnread(r, seen)).length : 0;
 
   async function refreshAll() {

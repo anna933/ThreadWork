@@ -148,7 +148,7 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
           </Chip>
         ) : (
           <Chip tone={RUN_STATUS[activeRun.status]?.[0]} onClick={() => go('dev', { id: activeRun.id })}>
-            Claude ({activeRun.line === 'review' ? 'ревью' : activeRun.line}): {RUN_STATUS[activeRun.status]?.[1]}
+            Claude ({activeRun.line === 'review' ? 'ревью' : activeRun.line === 'plan' ? 'план' : activeRun.line}): {RUN_STATUS[activeRun.status]?.[1]}
           </Chip>
         ))}
       </div>
@@ -190,6 +190,19 @@ function statusHint(m, text) {
 }
 
 /** Запуск разработки — только для моих задач, которые ещё не дошли до MR, ревью или тестирования. */
+/** «Составить план»: для любой задачи, в том числе без кода. Без вопросов план уходит комментарием в Jira. */
+function PlanButton({ i, run, go }) {
+  const [busy, setBusy] = useState(false);
+  const active = run && ['running', 'preparing', 'queued'].includes(run.status);
+  async function start() {
+    if (run?.planAsk?.state === 'published' && !confirm(`План ${i.key} уже опубликован в Jira. Составить новый? Без вопросов он тоже уйдёт комментарием.`)) return;
+    setBusy(true);
+    try { const r = await api.devStartPlan(i.key, i.summary); go('dev', { id: r.id }); } catch (e) { alert(e.message); } finally { setBusy(false); }
+  }
+  if (active) return <button onClick={() => go('dev', { id: run.id })}>📝 План составляется…</button>;
+  return <button disabled={busy} title="Claude читает задачу, вики и код (только чтение) и составляет план. Если вопросов нет — ThreadWork публикует план комментарием в Jira." onClick={start}>📝 {run ? 'Составить план заново' : 'Составить план'}</button>;
+}
+
 function canStartDev(i) {
   return i.assignedToMe && i.statusCategory !== 'done' && !i.mrs.length && !i.level && !/ready|testing|released/i.test(i.status || '');
 }
@@ -266,11 +279,14 @@ function IssuePanel({ i, runs, onClose, onStart, go }) {
         {runs.map((r) => (
           <div key={r.id} className="small" style={{ marginBottom: 4 }}>
             <Chip tone={RUN_STATUS[r.status]?.[0]}>{RUN_STATUS[r.status]?.[1]}</Chip>
-            {r.line === 'review' ? (r.self ? 'саморевью' : 'ревью') : `линия ${r.line} · ${r.repos?.map((x) => x.name).join(', ')}`} · <button className="link" onClick={() => go('dev', { id: r.id })}>открыть</button>
+            {r.line === 'review' ? (r.self ? 'саморевью' : 'ревью') : r.line === 'plan' ? `план${r.planAsk?.state === 'published' ? ' · опубликован в Jira' : r.planAsk?.state === 'ask' ? ' · ждёт решения о публикации' : ''}` : `линия ${r.line} · ${r.repos?.map((x) => x.name).join(', ')}`} · <button className="link" onClick={() => go('dev', { id: r.id })}>открыть</button>
           </div>
         ))}
-        {canStartDev(i) && <button onClick={onStart}>▶ Запустить разработку</button>}
-        {!runs.length && !canStartDev(i) && <div className="muted small">Запусков по задаче нет</div>}
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {canStartDev(i) && <button onClick={onStart}>▶ Запустить разработку</button>}
+          <PlanButton i={i} run={runs.find((r) => r.line === 'plan')} go={go} />
+        </div>
+        {!runs.length && <div className="muted small">Запусков по задаче нет</div>}
       </div>
     </div>
   );

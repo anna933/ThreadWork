@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END } = require('./logic.cjs');
 const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
@@ -40,6 +40,9 @@ const JIRA_READ_TOOLS = ["claude_ai_Atlassian", "claude_ai_Atlassian_MCP"].flatM
   "getJiraIssue", "searchJiraIssuesUsingJql", "listJiraIssueComments", "getJiraIssueRemoteIssueLinks", "getAccessibleAtlassianResources",
   "atlassianUserInfo", "getConfluencePage", "searchConfluenceUsingCql", "searchConfluence", "getConfluenceContent", "search", "fetch",
 ].map((t) => `mcp__${srv}__${t}`)).join(" ");
+// План задачи — только чтение: файлы, история git, Jira/Confluence (без Edit/Write и записи в git)
+const PLAN_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git grep:*)', 'Bash(git blame:*)', 'Bash(ls:*)', ...JIRA_READ_TOOLS.split(' ')].join(',');
+const PLAN_SIGNATURE = '_Подготовлено с помощью Claude Code через ThreadWork._';
 const DEV_EXTRA_TOOLS = 'Bash(MSBuild.exe:*) Bash(msbuild:*) Bash(vstest.console.exe:*) Bash(nuget:*) Bash(cd:*) Bash(ls:*) Bash(cat:*)' + ' ' + JIRA_READ_TOOLS;
 
 /** Текст skill threadwork-develop без frontmatter: сначала пользовательская версия (~/.claude/skills), потом встроенная. */
@@ -196,6 +199,7 @@ class DevRunner extends EventEmitter {
     r.needsAnswer = false; // ответ или новое задание снимают «ждёт ответа»
     r.questions = [];
     if (job.kind === 'review') { r.approvalAsks = []; r.findingAsks = []; }
+    if (job.kind === 'plan') r.planAsk = null;
     r.report = '';
     this.log(r, { kind: 'user', text: note });
     this.pump();
@@ -213,6 +217,64 @@ class DevRunner extends EventEmitter {
       return this.enqueue(r, { kind: 'task', repoNames, model: opts.model, answers: opts.answers || '' },
         `Разработка задачи (${line}): ${repoNames.join(', ')}${opts.model ? ` · модель ${opts.model}` : ''}`);
     });
+  }
+
+  /**
+   * План задачи (любой, в том числе без кода): агент читает задачу, вики и код и выводит план; без вопросов
+   * ThreadWork публикует его комментарием в Jira (сам агент в Jira не пишет). Запуск `<KEY>@plan`, без worktree.
+   */
+  startPlan(key, summary) {
+    const r = this.ensureRun(key, 'plan', summary);
+    // папка задач не задана — рабочая папка плана в данных приложения (worktree плану не нужен)
+    if (!store.getSettings().dev.worktreesDir) r.dir = path.join(app.getPath('userData'), 'plans', key);
+    return this.enqueue(r, { kind: 'plan' }, 'Составить план задачи');
+  }
+
+  /** Опубликовать план комментарием в Jira (yes) или отказаться (no). */
+  async publishPlan(id, yes) {
+    const r = this.runs.get(id);
+    const ask = r?.planAsk;
+    if (!ask || ask.state !== 'ask') throw new Error('План для публикации не найден');
+    if (!yes) {
+      ask.state = 'declined';
+      this.log(r, { kind: 'user', text: 'План в Jira не публикую' });
+      return ask;
+    }
+    const res = await jira.addComment(r.key, `${markdownToJiraWiki(ask.text)}\n\n----\n${PLAN_SIGNATURE}`);
+    const base = String(store.getSettings().jira?.baseUrl || '').replace(/\/+$/, '');
+    ask.state = 'published';
+    ask.publishedAt = Date.now();
+    ask.commentId = res?.id || null;
+    ask.url = base ? `${base}/browse/${r.key}${res?.id ? `?focusedCommentId=${res.id}` : ''}` : '';
+    this.log(r, { kind: 'info', text: `Jira: план опубликован комментарием к ${r.key}` });
+    return ask;
+  }
+
+  /** После запуска плана: план есть и вопросов нет → публикуем сразу (или ждём кнопки, если автопубликация выключена). */
+  async handlePlan(r) {
+    const text = extractTaskPlan(r.report);
+    if (!text) {
+      if (!r.needsAnswer) this.log(r, { kind: 'error', text: `Claude не вывел план между ${TASK_PLAN_START} и ${TASK_PLAN_END} — попроси в чате вывести его целиком` });
+      return;
+    }
+    r.planAsk = { text, state: r.needsAnswer ? 'draft' : 'ask', at: Date.now() };
+    if (r.needsAnswer || store.getSettings().dev.planAutoPublish === false) return;
+    try { await this.publishPlan(r.id, true); } catch (e) {
+      this.log(r, { kind: 'error', text: `Jira: план не опубликован — ${e.message}. Можно повторить кнопкой в чате.` });
+    }
+  }
+
+  /** Папка и доступы сессии плана: рабочая папка запуска, клоны проекта (только чтение), вики. */
+  async planWorkspace(r, project) {
+    fs.mkdirSync(r.dir, { recursive: true });
+    const repos = [];
+    for (const repo of project.repos || []) {
+      try {
+        const p = await this.resolveRepoPath(repo);
+        if (!repos.some((x) => path.resolve(x.path) === path.resolve(p))) repos.push({ name: repo.name, path: p });
+      } catch { /* клона нет — план без этого репозитория */ }
+    }
+    return repos;
   }
 
   /** Разрешить конфликт MR с целевой веткой. mr: { key, ref, projectPath, source_branch, target_branch } */
@@ -585,7 +647,8 @@ class DevRunner extends EventEmitter {
     r.jobKind = job.kind; // для учёта времени Claude по видам работы
     this.touch(r);
     const project = projectForIssue(settings.projects, r.key);
-    if (!project) throw new Error(`Проект ${r.key.split('-')[0]} не описан в Настройки → Проекты`);
+    // плану проект не обязателен: задачу без кода можно спланировать и без описанных репозиториев
+    if (!project && r.line !== 'plan') throw new Error(`Проект ${r.key.split('-')[0]} не описан в Настройки → Проекты`);
 
     let prompt;
     let resume = !!r.sessionId;
@@ -621,6 +684,16 @@ class DevRunner extends EventEmitter {
       prompt = job.kind === 'conflict'
         ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws, summary: r.summary })
         : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, conflict: job.conflict, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => ''), components: await this.componentsFor(r) });
+    } else if (job.kind === 'plan') {
+      this.log(r, { kind: 'info', text: 'Загружаю задачу из Jira…' });
+      const issue = await jira.getIssue(r.key);
+      r.summary = issue.fields.summary;
+      r.planRepos = await this.planWorkspace(r, project || {});
+      const wiki = await this.wikiFor(settings);
+      r.wikiDir = wiki?.dir || null;
+      this.log(r, { kind: 'info', text: `План: только чтение${r.planRepos.length ? ` — код ${r.planRepos.map((x) => x.name).join(', ')}` : ', локальных клонов нет'}${wiki ? `, вики ${wiki.dir}` : ''}. В Jira план опубликует ThreadWork.` });
+      prompt = prompts.planPrompt({ issue, repos: r.planRepos, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
+      resume = false;
     } else if (job.kind === 'review') {
       await this.executeReview(r, job, settings.dev);
       return;
@@ -646,6 +719,10 @@ class DevRunner extends EventEmitter {
     // вложения из чата лежат вне рабочей папки — открываем агенту доступ к ним
     let spawnOpts = job.addDirs?.length ? { addDirs: job.addDirs } : {};
     let devSession = null;
+    // план и ответы в его чате — та же сессия только для чтения: без правок файлов и записи в git
+    if (r.line === 'plan') {
+      spawnOpts = { ...spawnOpts, permissionMode: 'default', allowedTools: PLAN_TOOLS, addDirs: [...(spawnOpts.addDirs || []), ...(r.planRepos || []).map((x) => x.path)] };
+    }
     if (job.kind === 'conflict') {
       const d = settings.dev;
       spawnOpts = { model: d.conflictModel ?? 'sonnet', effort: d.conflictEffort ?? 'medium' };
@@ -819,6 +896,7 @@ class DevRunner extends EventEmitter {
       r.error = errBuf.trim().slice(-800);
       this.log(r, { kind: 'error', text: r.error });
     }
+    if (status === 'done' && r.line === 'plan') await this.handlePlan(r);
     await this.collectGitInfo(r).catch(() => {});
     // MR создан или поправлен (ветка запушена) → у задачи в Jira обязательно должны быть компоненты
     if (status === 'done' && r.line !== 'review' && r.repos.some((x) => x.git?.commits > 0 && x.git.unpushed === 0)) {
@@ -975,8 +1053,9 @@ class DevRunner extends EventEmitter {
       // честный учёт времени Claude: ревью → Code review; разработка → Development,
       // команды с тестами → Testing, новая задача до первой правки файла → Research
       const isReview = r.line === 'review' || ['review', 'publish'].includes(r.jobKind);
-      const clock = createActivityClock(isReview ? 'review' : 'development',
-        { researchFirst: !isReview && r.jobKind === 'task', splitTesting: !isReview }, started);
+      // план задачи — целиком исследование (Research)
+      const clock = createActivityClock(isReview ? 'review' : r.line === 'plan' ? 'research' : 'development',
+        { researchFirst: !isReview && r.jobKind === 'task', splitTesting: !isReview && r.line !== 'plan' }, started);
       this.touch(r);
 
       let buf = '';

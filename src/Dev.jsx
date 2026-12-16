@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings } from './ui.jsx';
+import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings, PlanAsk, pendingPlan } from './ui.jsx';
 import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
@@ -110,7 +110,8 @@ function AttachSession({ onClose, onDone }) {
 
 /** «Не мои» — ревью MR коллег; всё остальное (мои задачи, саморевью, подключённые сессии) — «Мои». */
 const isOthers = (r) => r.line === 'review' && !r.self;
-const needsMe = (r) => r.needsAnswer || pendingFindings(r).length > 0 || pendingAsks(r).length > 0;
+const needsMe = (r) => r.needsAnswer || pendingFindings(r).length > 0 || pendingAsks(r).length > 0 || pendingPlan(r);
+const lineLabel = (r) => (r.line === 'review' ? 'ревью' : r.line === 'plan' ? 'план' : r.imported ? 'Claude Code' : r.line);
 
 export default function Dev({ runs, focus, seen, markSeen }) {
   const [sel, setSel] = useState(focus?.id || runs[0]?.id);
@@ -154,10 +155,12 @@ export default function Dev({ runs, focus, seen, markSeen }) {
           return (
             <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''} ${unread(r) ? 'unread' : ''}`} onClick={() => setSel(r.id)}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>{unread(r) && <span className="newdot" title="Новый ответ Claude — чат ещё не открыт" />}<span className="key">{r.key}</span> <span className="faint xs">{r.line === 'review' ? 'ревью' : r.imported ? 'Claude Code' : r.line}</span></span>
+                <span>{unread(r) && <span className="newdot" title="Новый ответ Claude — чат ещё не открыт" />}<span className="key">{r.key}</span> <span className="faint xs">{lineLabel(r)}</span></span>
                 {r.needsAnswer ? <Chip tone="bad">❓ ждёт ответа</Chip>
                   : pendingFindings(r).length ? <Chip tone="bad">❓ замечания: решить</Chip>
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
+                  : pendingPlan(r) ? <Chip tone="ok">📝 план: в Jira?</Chip>
+                  : r.planAsk?.state === 'published' && r.status === 'done' ? <Chip tone="ok">📝 план в Jira</Chip>
                   : <Chip tone={tone}>{text}</Chip>}
               </div>
               <div className="small">{r.summary}</div>
@@ -180,10 +183,11 @@ function RunDetail({ run }) {
   const logRef = useRef(null);
   const active = ['running', 'preparing', 'queued'].includes(run.status);
   const isReview = run.line === 'review';
+  const isPlan = run.line === 'plan';
 
   // Лог подгружаем при изменении записи (update приходит без лога)
   useEffect(() => { api.devLog(run.id).then(setLog); }, [run.id, run.logSize, run.updatedAt]);
-  useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingAsks(run).length, pendingFindings(run).length, active]);
+  useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingAsks(run).length, pendingFindings(run).length, run.planAsk?.state, active]);
   const chat = toChat(log);
 
   const act = (fn) => async () => {
@@ -224,7 +228,7 @@ function RunDetail({ run }) {
           {run.context?.model && <span className="xs" title="модель и усилие (effort) сессии Claude">{modelLabel(run.context.model)}{run.context.effort ? ` · ${run.context.effort}` : ''}</span>}
           <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>
         </div>
-        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>
+        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : isPlan ? `план задачи, только чтение${run.planRepos?.length ? ` · код: ${run.planRepos.map((x) => x.name).join(', ')}` : ''} · в Jira публикует ThreadWork` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>
         <div>
           {(run.repos || []).map((r) => (
             <Chip key={r.name} tone={r.git?.unpushed ? 'warn' : 'neu'}>
@@ -237,12 +241,12 @@ function RunDetail({ run }) {
           {active && <button onClick={act(() => api.devStop(run.id))}>Стоп</button>}
           <button onClick={act(() => api.devTerminal(run.id))}>Терминал</button>
           <button className={showTime ? 'primary' : ''} onClick={() => setShowTime((v) => !v)}>Время → Tempo</button>
-          {!isReview && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
-          {!isReview && !run.imported && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
+          {!isReview && !isPlan && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
+          {!isReview && !isPlan && !run.imported && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
           {/* у подключённой сессии свои ветки появляются после работы с MR (замечания, конфликт) — пушит их человек этой кнопкой */}
-          {!isReview && (!run.imported || run.repos?.length > 0) && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
+          {!isReview && !isPlan && (!run.imported || run.repos?.length > 0) && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
           <span className="spacer" />
-          <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview || run.imported ? 'Убрать из списка' : 'Удалить worktree'}</button>
+          <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview || isPlan || run.imported ? 'Убрать из списка' : 'Удалить worktree'}</button>
         </div>
         {showTime && <ClaudeTimeBox issueKey={run.key} agentSeconds={Math.round((run.agentMs || 0) / 1000)} />}
         {(note || run.error) && <div className="err" style={{ margin: '8px 0 0' }}>{note || run.error}</div>}
@@ -273,6 +277,7 @@ function RunDetail({ run }) {
         )}
         <FindingsAsks run={run} />
         <ApprovalAsks run={run} />
+        {!active && <PlanAsk run={run} />}
         {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…</div>}
       </div>
       <LimitsBar context={run.context} agents={run.agents} procCount={run.procCount} />

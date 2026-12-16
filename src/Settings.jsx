@@ -226,6 +226,8 @@ export default function Settings({ initial, onSaved, onUi }) {
             <span><ModelPicker model={s.dev.conflictModel ?? 'sonnet'} effort={s.dev.conflictEffort ?? 'medium'} onModel={(v) => set('dev.conflictModel', v)} onEffort={(v) => set('dev.conflictEffort', v)} /></span>
             <span />
             <span className="xs muted">«Разрешить конфликт» запускает новую короткую сессию на этой модели, а не продолжает дорогую сессию разработки.</span>
+            <span>План задачи</span>
+            <span><input type="checkbox" checked={s.dev.planAutoPublish !== false} onChange={(e) => set('dev.planAutoPublish', e.target.checked)} /> <span className="muted small">«Составить план»: если у Claude нет вопросов, сразу публиковать план комментарием в Jira (иначе — по кнопке в чате)</span></span>
             <span>Модель для пересказа задач</span><input value={s.dev.summaryModel} placeholder="haiku" onChange={(e) => set('dev.summaryModel', e.target.value)} />
             <span>Режим разрешений</span>
             <span>

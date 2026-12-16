@@ -170,4 +170,9 @@ function updateComponents(key, add = [], remove = []) {
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}`, { method: 'PUT', body: { update: { components: ops } } });
 }
 
-module.exports = { projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };
+/** Комментарий к задаче (разметка Jira wiki, API v2). Пишет только приложение — агентам Jira только на чтение. */
+function addComment(key, body) {
+  return request(`/rest/api/2/issue/${encodeURIComponent(key)}/comment`, { method: 'POST', body: { body } });
+}
+
+module.exports = { addComment, projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };
