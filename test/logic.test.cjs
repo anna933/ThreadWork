@@ -727,3 +727,13 @@ test('taskPrompt: секция вики — пути, свои файлы, пу�
   assert.doesNotMatch(ro, /След задачи/);
   assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos, dev: {} }), /Вики HQ/);
 });
+
+test('minutesUp: время к списанию округляется вверх до минуты', async () => {
+  const { minutesUp } = await import('../src/timemath.mjs');
+  assert.equal(minutesUp(0), 0);
+  assert.equal(minutesUp(undefined), 0);
+  assert.equal(minutesUp(1000), 1);
+  assert.equal(minutesUp(60000), 1);
+  assert.equal(minutesUp(60001), 2);
+  assert.equal(minutesUp(14 * 60000 + 20000), 15);
+});
