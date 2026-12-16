@@ -800,3 +800,57 @@ test('unread: новый ответ Claude после последнего от�
   assert.equal(U.isUnread(done, seeded), false);
   assert.deepEqual(U.pruneSeen([done], { 'A@hq': 1, gone: 2 }), { 'A@hq': 1 });
 });
+
+test('extractTaskPlan: последний блок между маркерами', () => {
+  assert.equal(L.extractTaskPlan('нет плана'), null);
+  assert.equal(L.extractTaskPlan(''), null);
+  assert.equal(L.extractTaskPlan(null), null);
+  assert.equal(L.extractTaskPlan(`x\n${L.TASK_PLAN_START}\n# План\n- шаг\n${L.TASK_PLAN_END}\nQUESTION: ?`), '# План\n- шаг');
+  const two = `${L.TASK_PLAN_START}\nстарый\n${L.TASK_PLAN_END}\n${L.TASK_PLAN_START}\nновый\n${L.TASK_PLAN_END}`;
+  assert.equal(L.extractTaskPlan(two), 'новый');
+  assert.equal(L.extractTaskPlan(`${L.TASK_PLAN_START}\nбез конца\n`), 'без конца');
+  assert.equal(L.extractTaskPlan(`${L.TASK_PLAN_START}\n  \n${L.TASK_PLAN_END}`), null);
+});
+
+test('markdownToJiraWiki: разметка Jira', () => {
+  const md = [
+    '# Заголовок', '## Под', '**жирный** и *курсив* и `код {x}` [ссылка](https://a.b) ~~было~~',
+    '- пункт', '  - вложенный', '- [ ] задача', '- [x] готово', '1. раз', '2. два',
+    '| A | B |', '|---|---|', '| 1 | **2** |', '', '```sql', 'select *', '```', '> цитата', '---',
+  ].join('\n');
+  const w = L.markdownToJiraWiki(md).split('\n');
+  assert.equal(w[0], 'h1. Заголовок');
+  assert.equal(w[1], 'h2. Под');
+  assert.equal(w[2], '*жирный* и _курсив_ и {{код \\{x\\}}} [ссылка|https://a.b] -было-');
+  assert.deepEqual(w.slice(3, 9), ['* пункт', '** вложенный', '* ☐ задача', '* ☑ готово', '# раз', '# два']);
+  assert.ok(w.includes('||A||B||'));
+  assert.ok(w.includes('| 1 | *2* |'));
+  assert.ok(!w.some((l) => /^\|-/.test(l)), 'строка-разделитель таблицы убрана');
+  const code = w.indexOf('{code:sql}');
+  assert.ok(code > 0);
+  assert.equal(w[code + 1], 'select *', 'внутри кода разметку не трогаем');
+  assert.equal(w[code + 2], '{code}');
+  assert.ok(w.includes('bq. цитата'));
+  assert.ok(w.includes('----'));
+});
+
+test('planPrompt: только чтение, маркеры, вопросы', () => {
+  const issue = { key: 'NHQ-5380', fields: { summary: 'Описать процесс', description: 'Без кода', status: { name: 'Открыть' } } };
+  const p = P.planPrompt({ issue, repos: [{ name: 'hq', path: 'D:\\src\\hq' }], wiki: { dir: 'D:\\wiki' }, extra: 'Пиши кратко' });
+  assert.match(p, /NHQ-5380/);
+  assert.match(p, /=== PLAN ===[\s\S]*=== END PLAN ===/);
+  assert.match(p, /QUESTION: /);
+  assert.match(p, /только чтение/i);
+  assert.ok(p.includes('D:/src/hq'));
+  assert.ok(p.includes('D:/wiki/index.md'));
+  assert.match(p, /Пиши кратко/);
+  assert.match(p, /ThreadWork/);
+  assert.match(P.planPrompt({ issue }), /клона репозитория нет/i);
+});
+
+test('taskPrompt включает данные задачи через issueLines', () => {
+  const issue = { key: 'NHQ-2', fields: { summary: 's', description: 'описание задачи', status: { name: 'Открыть' }, labels: ['l1'] } };
+  const lines = P.issueLines(issue).join('\n');
+  assert.match(lines, /описание задачи/);
+  assert.ok(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {} }).includes(lines));
+});

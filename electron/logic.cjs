@@ -1047,6 +1047,83 @@ function withAttachments(message, paths) {
   return [text || 'Посмотри приложенные файлы.', '', 'Attached files (read them with the Read tool; images are viewable too):', list].join('\n');
 }
 
+// План задачи (кнопка «Составить план»): агент выводит его между маркерами, в Jira его публикует приложение
+const TASK_PLAN_START = '=== PLAN ===';
+const TASK_PLAN_END = '=== END PLAN ===';
+
+/** Текст плана между маркерами (последний блок) или null. Незакрытый блок — до конца текста. */
+function extractTaskPlan(text) {
+  const s = String(text || '');
+  const a = s.lastIndexOf(TASK_PLAN_START);
+  if (a < 0) return null;
+  const rest = s.slice(a + TASK_PLAN_START.length);
+  const b = rest.indexOf(TASK_PLAN_END);
+  const body = (b < 0 ? rest : rest.slice(0, b)).replace(/^\s*\n/, '').trimEnd();
+  return body.trim() ? body : null;
+}
+
+/** Строки таблицы Markdown `| a | b |` → ячейки. */
+function mdCells(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+}
+
+/** Инлайн-разметка Markdown → Jira wiki: **b** → *b*, `x` → {{x}}, [t](u) → [t|u], ~~s~~ → -s-. */
+function mdInline(text) {
+  const codes = [];
+  let t = String(text).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  t = t.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '[$1|$2]')
+    .replace(/\*\*([^*]+)\*\*/g, '\u0001$1\u0001')
+    .replace(/__([^_]+)__/g, '\u0001$1\u0001')
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, '$1_$2_')
+    .replace(/~~([^~]+)~~/g, '-$1-')
+    .replace(/\u0001/g, '*');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `{{${codes[+i].replace(/([{}])/g, '\\$1')}}}`);
+}
+
+/** Markdown плана → разметка Jira wiki (REST API v2 комментариев). */
+function markdownToJiraWiki(md) {
+  const out = [];
+  let inCode = false;
+  for (const line of String(md || '').replace(/\r\n/g, '\n').split('\n')) {
+    const fence = line.match(/^\s*```\s*([\w+-]*)\s*$/);
+    if (fence) {
+      out.push(inCode ? '{code}' : (fence[1] ? `{code:${fence[1]}}` : '{code}'));
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) { out.push(line); continue; }
+    let m;
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { out.push(`h${m[1].length}. ${mdInline(m[2].replace(/\s*#+\s*$/, ''))}`); continue; }
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const cells = mdCells(line);
+      if (cells.every((c) => /^:?-{2,}:?$/.test(c))) {
+        // разделитель под заголовком: предыдущая строка таблицы — заголовок
+        const prev = out[out.length - 1];
+        if (prev?.startsWith('|') && !prev.startsWith('||')) out[out.length - 1] = '||' + mdCells(prev).join('||') + '||';
+        continue;
+      }
+      out.push('| ' + cells.map(mdInline).join(' | ') + ' |');
+      continue;
+    }
+    if ((m = line.match(/^(\s*)[-*+]\s+(?:\[([ xX])\]\s+)?(.*)$/))) {
+      const depth = Math.floor(m[1].replace(/\t/g, '  ').length / 2) + 1;
+      const box = m[2] === undefined ? '' : (m[2] === ' ' ? '☐ ' : '☑ ');
+      out.push(`${'*'.repeat(depth)} ${box}${mdInline(m[3])}`);
+      continue;
+    }
+    if ((m = line.match(/^(\s*)\d+[.)]\s+(.*)$/))) {
+      const depth = Math.floor(m[1].replace(/\t/g, '  ').length / 2) + 1;
+      out.push(`${'#'.repeat(depth)} ${mdInline(m[2])}`);
+      continue;
+    }
+    if ((m = line.match(/^>\s?(.*)$/))) { out.push(`bq. ${mdInline(m[1])}`); continue; }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { out.push('----'); continue; }
+    out.push(mdInline(line));
+  }
+  if (inCode) out.push('{code}');
+  return out.join('\n');
+}
+
 module.exports = {
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
@@ -1056,4 +1133,5 @@ module.exports = {
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, NO_DEPLOY, parseComponents, planComponents,
+  TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, markdownToJiraWiki,
 };

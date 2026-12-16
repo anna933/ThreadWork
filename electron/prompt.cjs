@@ -98,15 +98,10 @@ function wikiSection({ dir, email, push }, key) {
   return L.join('\n');
 }
 
-/**
- * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
- * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом; wiki — { dir, email, push } или null.
- */
-function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, components }) {
+/** Описание задачи Jira для промпта: родитель, метки, описание, подзадачи, связи, последние комментарии. */
+function issueLines(issue) {
   const f = issue.fields || {};
   const L = [];
-  L.push(`Разработай задачу Jira ${issue.key}: ${f.summary}`);
-  L.push(`Тип: ${f.issuetype?.name || '-'} · Приоритет: ${f.priority?.name || '-'} · Статус: ${f.status?.name || '-'} · Линия: ${line}`);
   if (f.parent) L.push(`Родительская задача: ${f.parent.key} ${f.parent.fields?.summary || ''}`);
   if (f.labels?.length) L.push(`Метки: ${f.labels.join(', ')}`);
   L.push('', '## Описание', f.description?.trim() || '(описания нет — ориентируйся на заголовок)');
@@ -124,6 +119,19 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, comp
     L.push('', '## Комментарии в Jira (последние)');
     for (const c of comments.slice(-8)) L.push(`- ${c.author?.displayName}: ${String(c.body).trim().slice(0, 1500)}`);
   }
+  return L;
+}
+
+/**
+ * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
+ * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом; wiki — { dir, email, push } или null.
+ */
+function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, components }) {
+  const f = issue.fields || {};
+  const L = [];
+  L.push(`Разработай задачу Jira ${issue.key}: ${f.summary}`);
+  L.push(`Тип: ${f.issuetype?.name || '-'} · Приоритет: ${f.priority?.name || '-'} · Статус: ${f.status?.name || '-'} · Линия: ${line}`);
+  L.push(...issueLines(issue));
   L.push('', '## Рабочее место (каждый репозиторий — отдельный git worktree на ветке задачи; работай по указанному полному пути)', reposBlock(repos, line));
   L.push('Параллельно в других папках работают другие агенты над другими задачами — не трогай ничего вне текущей папки и перечисленных worktree.');
   if (answers?.trim()) L.push('', '## Ответы разработчика на вопросы по задаче', answers.trim(), 'Считай их частью требований (они важнее описания).');
@@ -273,4 +281,51 @@ function reviewWorktreeSection(wt) {
   ].join('\n');
 }
 
-module.exports = { CONFLICT_CHECK, mergeCommitMsg, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };
+/**
+ * План задачи (кнопка «Составить план»): Definition of Ready → исследование → план, как /task-fetch и /task-next
+ * вики, но без правок. Подходит и задачам без кода (документ, страница Confluence, анализ). План — между маркерами
+ * TASK_PLAN_START/END; комментарием в Jira его публикует ThreadWork, агенту Jira только на чтение.
+ * repos: [{ name, path }] — локальные клоны проекта (только чтение); wiki: { dir } или null.
+ */
+function planPrompt({ issue, repos = [], wiki, extra, start = '=== PLAN ===', end = '=== END PLAN ===' }) {
+  const f = issue.fields || {};
+  const L = [];
+  L.push(`Составь план задачи Jira ${issue.key}: ${f.summary}`);
+  L.push(`Тип: ${f.issuetype?.name || '-'} · Приоритет: ${f.priority?.name || '-'} · Статус: ${f.status?.name || '-'}`);
+  L.push(...issueLines(issue));
+  L.push('', '## Что нужно',
+    'Только план, без реализации: ничего не создавай и не меняй — ни код, ни документы, ни страницы. Не коммить, не пушь, не пиши в Jira, Confluence и GitLab. План опубликует комментарием к задаче ThreadWork, когда в нём не останется вопросов и человек его подтвердит.',
+    'Свежие комментарии в Jira важнее описания (там уточнения аналитиков). Задача может не требовать кода (документ, страница Confluence, анализ, настройка, процесс) — тогда план описывает эту работу, а не код.');
+  if (repos.length) {
+    L.push('', '## Код (только чтение)', ...repos.map((r) => `- \`${r.name}\` — \`${String(r.path).replace(/\\/g, '/')}\``),
+      'Читай Read / Grep / Glob и `git log` / `git show` / `git grep`. Ветки не переключай, fetch/pull не делай.');
+  } else {
+    L.push('', 'Локального клона репозитория нет — план по задаче, вики и Jira/Confluence; где нужен код, отметь это в плане.');
+  }
+  if (wiki?.dir) {
+    const W = String(wiki.dir).replace(/\\/g, '/');
+    L.push('', '## Вики HQ (hq-llm-wiki, только чтение)',
+      `Вики команды: \`${W}\`. Начни с \`${W}/index.md\`, страницы задачи \`${W}/wiki/tasks/task-${String(issue.key).toLowerCase()}.md\` (если есть) и подходящих страниц \`wiki/entities/\` и \`wiki/concepts/\`. Правила планирования — \`${W}/.agents/process/routing-policy.md\`, \`tdd-policy.md\`, \`models.md\`, \`${W}/.agents/project/escalation-triggers.md\` и раздел L3+ STOP GATE в \`${W}/CLAUDE.md\`. В вики ничего не пиши.`);
+  }
+  if (extra?.trim()) L.push('', '## Дополнительные указания', extra.trim());
+  L.push('', '## Шаги (как /task-fetch и /task-next)',
+    '1. **Definition of Ready.** Понятны цель и ожидаемый результат; есть критерии приёмки или они однозначно следуют из описания и комментариев; описание и комментарии не противоречат друг другу; нет нерешённого бизнес-решения («TBD», «согласовать», несколько вариантов без выбранного); блокирующие связи закрыты или сказано, как без них; нужные доступы и данные есть. Не выполняется — это блокирующий вопрос.',
+    '2. **Исследование.** Задача с кодом — точка входа, путь выполнения, слои, существующие образцы, зависимости (с `путь:строка`), файлы, которые придётся менять, подводные камни. Задача без кода — что именно нужно получить, для кого, из каких источников (связанные задачи, вики, страницы Confluence через инструменты Atlassian только для чтения), что уже есть. Можно запускать субагентов Explore только для чтения.',
+    '3. **План.** Markdown, по-русски, коротко и по делу:',
+    '   - `## Суть` — 2–3 предложения: что и зачем;',
+    '   - `## Критерии приёмки` — проверяемые пункты;',
+    '   - `## Уровень и подход` — задача с кодом: уровень L0–L4 по routing-policy, сработавшие escalation-триггеры, ожидания по TDD; без кода — тип результата (документ, страница, настройка) и где он будет лежать;',
+    '   - `## Фазы` — 1–4 фазы по 1–3 ч, у каждой: цель, риск, файлы или артефакты, изменения, проверка; последняя фаза — проверка результата с чеклистом Definition of Done;',
+    '   - `## Модель для реализации` — какую модель Claude (Opus / Sonnet / Haiku) и усилие (low / medium / high / xhigh / max) взять для реализации и почему: по уровню задачи и матрице models.md вики (вики нет — по сложности и риску). Если фазам нужны разные модели — модель по каждой фазе; задача без кода — модель для подготовки результата;',
+    '   - `## Оценка` — часы по фазам и итог;',
+    '   - `## Допущения` — что принято без явного ответа (не блокирует работу);',
+    '   - `## Риски` — если есть.',
+    '   Без секретов, строк подключения, данных мерчантов (MID, реквизиты) и персональных данных: план увидят все в задаче.',
+    '', '## Формат ответа',
+    `План выведи целиком между строками \`${start}\` и \`${end}\` (каждая — отдельной строкой). Вне маркеров — только короткое пояснение.`,
+    'Блокирующие вопросы — после плана, каждый отдельной строкой, начиная её ровно с «QUESTION: » (другим способом вопросы не задавай). Пока есть вопросы, план не публикуется (и без вопросов — только после подтверждения человека); можно дать черновик плана с пометками, где нужен ответ. Человек ответит сообщением в эту же сессию — тогда выведи обновлённый план целиком снова между маркерами.',
+    'Не блокирует — не спрашивай, а запиши в «Допущения».');
+  return L.join('\n');
+}
+
+module.exports = { CONFLICT_CHECK, mergeCommitMsg, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection, planPrompt, issueLines };

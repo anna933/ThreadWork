@@ -11,7 +11,7 @@
 | Файл | Назначение |
 |---|---|
 | `store.cjs` | Настройки (`settings.json`) с умолчаниями, секреты через `safeStorage` (DPAPI), JSON-состояние |
-| `jira.cjs` | Jira REST: доска и спринт (agile API), поиск `/rest/api/3/search/jql` с `nextPageToken`, задача, переходы, ворклоги, changelog; `moveToInProgress`; компоненты проекта (`projectComponents`, кэш на час) и их добавление в задачу (`updateComponents`) |
+| `jira.cjs` | Jira REST: доска и спринт (agile API), поиск `/rest/api/3/search/jql` с `nextPageToken`, задача, переходы, ворклоги, changelog, комментарий к задаче (`addComment`, только для плана); `moveToInProgress`; компоненты проекта (`projectComponents`, кэш на час) и их добавление в задачу (`updateComponents`) |
 | `gitlab.cjs` | Всё через `glab api`: MR задач, MR, где я ревьюер, обсуждения, апрувы, события. Кэш обсуждений и последнего коммита MR по ключу `id:updated_at:user_notes_count:sha`; апрувы — отдельно, на каждом опросе (кэш 1 мин) |
 | `data.cjs` | Сборка данных для доски и ревью (`mrView`) |
 | `logic.cjs` | Чистые функции со статусами и разбором — покрыты тестами |
@@ -59,6 +59,10 @@ Claude запускается как `claude -p --output-format stream-json --ve
 - **С третьего раунда** (у меня уже ≥2 заметок `mr-review Summary` на MR) новые замечания не публикуются, а возвращаются JSON-блоком (`parseFindings`) и показываются в чате с галочками. Решение продолжает ту же сессию: публикуются только отмеченные, затем Summary и merge gate.
 - Если открытых замечаний нет и апрува нет — вопрос «Ставить апрув?»; апрув ставится только после «Да».
 - Саморевью своих MR — тот же `/mr-review`.
+
+### План задачи
+
+`startPlan(key)` → запуск `KEY@plan` (`job.kind = 'plan'`), рабочая папка `worktreesDir/KEY-plan` без worktree. `execute`: `jira.getIssue`, `planWorkspace` (пути клонов проекта через `resolveRepoPath`, проект не обязателен), `wikiFor`, `prompts.planPrompt`. Для линии `plan` `spawnClaude` получает `permissionMode: default`, `PLAN_TOOLS` и `--add-dir` на клоны — так же и при ответах в чате. `finish` → `handlePlan`: `extractTaskPlan(report)`; без вопросов `planAsk.state = 'ask'` (с вопросами — `draft`); по кнопке в чате `publishPlan` → `jira.addComment(markdownToJiraWiki(text))`, состояние `published` с `url`. Сам приложение план не публикует. IPC `dev:startPlan`, `dev:publishPlan`; интерфейс — `PlanButton` (Board), `PlanAsk` (ui), счётчик ожидающих учитывает `planAsk.state === 'ask'`.
 
 ### Исправление замечаний и конфликты
 
