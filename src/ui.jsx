@@ -313,7 +313,7 @@ export function PlanAsk({ run }) {
         )}
         {a.state === 'declined' && <div className="xs muted" style={{ marginBottom: 4 }}>В Jira не публиковался</div>}
         <details open={a.state === 'ask'}>
-          <summary className="xs">Текст плана</summary>
+          <summary className="xs">Текст для Jira (на английском)</summary>
           {renderMd(a.text)}
         </details>
       </div>

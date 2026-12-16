@@ -260,7 +260,8 @@ function RunDetail({ run }) {
               <div className="who">Claude</div>
               <div className={`bubble ${m.meta?.isError ? 'err-bubble' : ''}`}>
                 {/* строки «QUESTION:» показываем в карточке вопросов ниже, а не дважды */}
-                {renderMd(m.text.replace(/^\s*(?:[-*]\s+)?\**QUESTION\**\s*:.*$/gim, '').trim())}
+                {/* у плана английский блок для Jira — в карточке «План задачи», в чате — только русская версия */}
+                {renderMd((isPlan ? m.text.replace(/^=== PLAN ===\s*$[\s\S]*?(?:^=== END PLAN ===\s*$|(?![\s\S]))/gm, '_Английский текст для Jira — в карточке «План задачи» ниже._') : m.text).replace(/^\s*(?:[-*]\s+)?\**QUESTION\**\s*:.*$/gim, '').trim())}
                 {m.meta && m.meta.costUsd != null && <div className="xs faint">${m.meta.costUsd.toFixed(2)} · {m.meta.turns} ходов</div>}
               </div>
             </div>

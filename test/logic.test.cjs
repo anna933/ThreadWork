@@ -845,6 +845,9 @@ test('planPrompt: только чтение, маркеры, вопросы', ()
   assert.ok(p.includes('D:/wiki/index.md'));
   assert.match(p, /Пиши кратко/);
   assert.match(p, /ThreadWork/);
+  assert.match(p, /## Summary/);
+  assert.match(p, /на английском/);
+  assert.match(p, /по-русски/);
   assert.match(P.planPrompt({ issue }), /клона репозитория нет/i);
 });
 

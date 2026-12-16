@@ -42,7 +42,7 @@ const JIRA_READ_TOOLS = ["claude_ai_Atlassian", "claude_ai_Atlassian_MCP"].flatM
 ].map((t) => `mcp__${srv}__${t}`)).join(" ");
 // План задачи — только чтение: файлы, история git, Jira/Confluence (без Edit/Write и записи в git)
 const PLAN_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git grep:*)', 'Bash(git blame:*)', 'Bash(ls:*)', ...JIRA_READ_TOOLS.split(' ')].join(',');
-const PLAN_SIGNATURE = '_Подготовлено с помощью Claude Code через ThreadWork._';
+const PLAN_SIGNATURE = '_Prepared with Claude Code via ThreadWork._'; // план в Jira — на английском
 const DEV_EXTRA_TOOLS = 'Bash(MSBuild.exe:*) Bash(msbuild:*) Bash(vstest.console.exe:*) Bash(nuget:*) Bash(cd:*) Bash(ls:*) Bash(cat:*)' + ' ' + JIRA_READ_TOOLS;
 
 /** Текст skill threadwork-develop без frontmatter: сначала пользовательская версия (~/.claude/skills), потом встроенная. */
