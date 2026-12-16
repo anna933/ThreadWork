@@ -117,6 +117,8 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
   // кнопке «Исправить замечания» хватает и тредов Duo / отвеченного саморевью — они не входят в hasFindings
   const canFix = i.assignedToMe && reviewerThreads(i).length > 0;
   const state = cardState(i, conflictMrs, hasFindings, waiting);
+  // план — на карточке задач, до которых ещё не дошла разработка (в панели задачи кнопка есть всегда)
+  const canPlan = i.statusCategory !== 'done' && !i.mrs.length;
   return (
     <div className={`card ${sel ? 'sel' : ''} ${state ? `st-${state}` : ''}`} onClick={onOpen}>
       <div className="head">
@@ -152,12 +154,13 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
           </Chip>
         ))}
       </div>
-      {(conflictMrs.length > 0 || canStart || canFix) && (
+      {(conflictMrs.length > 0 || canStart || canFix || canPlan) && (
         <div className="cardacts">
           {canFix && <FixReviewButton i={i} runs={runs} go={go} />}
           {!canFix && conflictMrs.slice(0, 1).map((m) => (
             <button key={m.id} className="small" onClick={(e) => { e.stopPropagation(); resolveConflict(m, i, go); }}>Разрешить конфликт</button>
           ))}
+          {canPlan && <PlanButton small i={i} run={runs.find((r) => r.line === 'plan')} go={go} />}
           {canStart && !conflictMrs.length && <button className="small" onClick={(e) => { e.stopPropagation(); onStart(); }}>▶ В разработку</button>}
         </div>
       )}
@@ -189,20 +192,22 @@ function statusHint(m, text) {
   return parts.join(' · ');
 }
 
-/** Запуск разработки — только для моих задач, которые ещё не дошли до MR, ревью или тестирования. */
 /** «Составить план»: для любой задачи, в том числе без кода. В Jira план уходит только по кнопке в чате. */
-function PlanButton({ i, run, go }) {
+function PlanButton({ i, run, go, small }) {
   const [busy, setBusy] = useState(false);
   const active = run && ['running', 'preparing', 'queued'].includes(run.status);
-  async function start() {
+  async function start(e) {
+    e?.stopPropagation();
     if (run?.planAsk?.state === 'published' && !confirm(`План ${i.key} уже опубликован в Jira. Составить новый? Опубликованный комментарий останется.`)) return;
     setBusy(true);
     try { const r = await api.devStartPlan(i.key, i.summary); go('dev', { id: r.id }); } catch (e) { alert(e.message); } finally { setBusy(false); }
   }
-  if (active) return <button onClick={() => go('dev', { id: run.id })}>📝 План составляется…</button>;
-  return <button disabled={busy} title="Claude читает задачу, вики и код (только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {run ? 'Составить план заново' : 'Составить план'}</button>;
+  const cls = small ? 'small' : undefined;
+  if (active) return <button className={cls} onClick={(e) => { e.stopPropagation(); go('dev', { id: run.id }); }}>📝 {small ? 'План…' : 'План составляется…'}</button>;
+  return <button className={cls} disabled={busy} title="Claude читает задачу, вики и код (только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {small ? (run ? 'План заново' : 'План') : run ? 'Составить план заново' : 'Составить план'}</button>;
 }
 
+/** Запуск разработки — только для моих задач, которые ещё не дошли до MR, ревью или тестирования. */
 function canStartDev(i) {
   return i.assignedToMe && i.statusCategory !== 'done' && !i.mrs.length && !i.level && !/ready|testing|released/i.test(i.status || '');
 }
