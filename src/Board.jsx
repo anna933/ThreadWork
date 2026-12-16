@@ -94,7 +94,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
         <IssuePanel i={selIssue} runs={runsByKey[selIssue.key] || []}
           onClose={() => setSel(null)} onStart={() => setStartFor(selIssue)} go={go} />
       )}
-      {startFor && <StartDialog issue={startFor} settings={settings} onClose={() => setStartFor(null)} go={go} />}
+      {startFor && <StartDialog issue={startFor} settings={settings} planRun={(runsByKey[startFor.key] || []).find((r) => r.line === 'plan')} onClose={() => setStartFor(null)} go={go} />}
       {planOpen && <PlanModal settings={settings} onClose={() => setPlanOpen(false)} go={go} />}
     </>
   );
@@ -161,7 +161,7 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
             <button key={m.id} className="small" onClick={(e) => { e.stopPropagation(); resolveConflict(m, i, go); }}>Разрешить конфликт</button>
           ))}
           {canPlan && <PlanButton small i={i} run={runs.find((r) => r.line === 'plan')} go={go} />}
-          {canStart && !conflictMrs.length && <button className="small" onClick={(e) => { e.stopPropagation(); onStart(); }}>▶ В разработку</button>}
+          {canStart && !conflictMrs.length && <StartButton small runs={runs} onStart={onStart} />}
         </div>
       )}
     </div>
@@ -190,6 +190,27 @@ function statusHint(m, text) {
   if (a?.reviewers?.length) parts.push(`ревьюеры: ${a.reviewers.join(', ')}`);
   if (m.approvedBy?.length) parts.push(`апрув: ${m.approvedBy.join(', ')}`);
   return parts.join(' · ');
+}
+
+/**
+ * Почему разработку начинать нельзя, по сессии плана: план ещё составляется или в нём вопросы. null — можно открыть окно
+ * запуска (готовый план есть или его надо искать в Jira — окно проверит и без плана не запустит).
+ */
+function planBlocked(planRun) {
+  if (!planRun) return null;
+  if (['running', 'preparing', 'queued'].includes(planRun.status)) return 'План задачи ещё составляется — дождись его';
+  if (planRun.needsAnswer || planRun.planAsk?.state === 'draft') return 'В плане задачи остались вопросы — ответь на них в чате плана';
+  return null;
+}
+
+/** «В разработку»: разработка идёт по плану задачи, без плана не запускается. */
+function StartButton({ runs, onStart, small }) {
+  const blocked = planBlocked(runs.find((r) => r.line === 'plan'));
+  return (
+    <button className={small ? 'small' : undefined} disabled={!!blocked}
+      title={blocked || 'Разработка по плану задачи (из сессии плана или из комментария в Jira). Без плана не запускается.'}
+      onClick={(e) => { e.stopPropagation(); onStart(); }}>▶ {small ? 'В разработку' : 'Запустить разработку'}</button>
+  );
 }
 
 /** «Составить план»: для любой задачи, в том числе без кода. В Jira план уходит только по кнопке в чате. */
@@ -288,7 +309,7 @@ function IssuePanel({ i, runs, onClose, onStart, go }) {
           </div>
         ))}
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {canStartDev(i) && <button onClick={onStart}>▶ Запустить разработку</button>}
+          {canStartDev(i) && <StartButton runs={runs} onStart={onStart} />}
           <PlanButton i={i} run={runs.find((r) => r.line === 'plan')} go={go} />
         </div>
         {!runs.length && <div className="muted small">Запусков по задаче нет</div>}
@@ -451,8 +472,15 @@ export function MrBox({ m, i, go, showBots = true, showHumans = true }) {
   );
 }
 
-function StartDialog({ issue, settings, onClose, go }) {
+function StartDialog({ issue, settings, planRun, onClose, go }) {
   const project = useMemo(() => (settings?.projects || []).find((p) => p.jiraProject === issue.key.split('-')[0]), [settings, issue.key]);
+  // план задачи: из сессии плана или из комментария ThreadWork в Jira; без него «Запустить» недоступна
+  const [plan, setPlan] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    api.devFindPlan(issue.key).then((p) => alive && setPlan(p), (e) => alive && setPlan({ ok: false, message: e.message }));
+    return () => { alive = false; };
+  }, [issue.key, planRun?.status, planRun?.planAsk?.state]);
   const [lines, setLines] = useState(() => (project?.lines?.length ? [project.lines[0]] : []));
   const [repos, setRepos] = useState(() => new Set((project?.repos || []).filter((r) => r.defaultOn).map((r) => r.name)));
   const [err, setErr] = useState('');
@@ -501,12 +529,25 @@ function StartDialog({ issue, settings, onClose, go }) {
         <span className="muted">После</span>
         <span className="small muted">тесты зелёные → коммит → push и MR только по твоей кнопке</span>
         <span className="muted">Оценка</span><span className="small">{issue.time.est ? fmtDur(issue.time.est) : 'нет'}</span>
+        <span className="muted">План</span>
+        <span className="small">
+          {!plan ? <span className="muted">ищу план…</span>
+            : plan.ok ? (
+              <details>
+                <summary>{plan.source === 'jira' ? 'комментарий ThreadWork в Jira' : `из сессии плана${plan.published ? ' · опубликован в Jira' : ''}`} — Claude не будет составлять план заново</summary>
+                <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 240, overflow: 'auto' }}>{plan.text}</pre>
+              </details>
+            ) : <span className="bad">{plan.message}</span>}
+        </span>
       </div>
       {missing.length > 0 && <div className="err" style={{ margin: '10px 0 0' }}>Не указан путь к локальному клону: {missing.map((r) => r.name).join(', ')}</div>}
       {err && <div className="err" style={{ margin: '10px 0 0' }}>{err}</div>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
         <button onClick={onClose}>Отмена</button>
-        <button className="primary" disabled={!lines.length || !repos.size || missing.length > 0} onClick={start}>Запустить Claude</button>
+        {plan && !plan.ok && (planRun && plan.reason !== 'none'
+          ? <button onClick={() => { onClose(); go('dev', { id: planRun.id }); }}>Открыть чат плана</button>
+          : <PlanButton i={issue} run={planRun} go={(...a) => { onClose(); go(...a); }} />)}
+        <button className="primary" disabled={!plan?.ok || !lines.length || !repos.size || missing.length > 0} onClick={start}>Запустить Claude</button>
       </div>
     </Modal>
   );

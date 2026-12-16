@@ -25,6 +25,8 @@ ThreadWork passes in the prompt: the ticket (summary, type, priority, status, de
 
 If the prompt has a `## Вики HQ` section, the team wiki `hq-llm-wiki` is open to you: read the framework rules (`CLAUDE.md`, `.agents/**`) from there instead of the older copy under `master/`, start exploring from its pages, and after the MR leave the task trace in it exactly as that section says.
 
+If the prompt has a `## Утверждённый план задачи` section, the plan was already made with ThreadWork's «План» button and checked by the human: put it into the task file, set `**Status**: planned` and go to Step 4 — skip Step 2 (explore) and Step 3 (plan) except a short check of the files each phase touches. Take the level, phases, acceptance criteria and model from that plan; note deviations in the task file and the MR description.
+
 Run by hand without ThreadWork: get the ticket with the Atlassian MCP `getJiraIssue` (`summary, description, status, issuetype, comment, issuelinks, attachment`) or with curl and `~/.config/atlassian/netevia.credentials` as `/task-fetch` describes; work in the current branch's worktree.
 
 **Newest Jira comments override the description** (BA clarifications live there).

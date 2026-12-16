@@ -897,3 +897,41 @@ test('chattime: время сообщений, длительность блок
   assert.equal(C.timeChat([{ type: 'act', items: [{ t: T + 10 * s }] }, { type: 'claude', t: T + 70 * s }]).chat[1].turnMs, 60 * s);
   assert.equal(chat[1].ms, undefined, 'исходные сообщения не меняются');
 });
+
+test('findJiraPlan: последний комментарий с подписью ThreadWork, без подписи', () => {
+  const sig = L.TASK_PLAN_SIGNATURE;
+  const comments = [
+    { id: '1', created: '2026-12-10T10:00:00.000+0200', body: `h2. Summary\nold\n\n----\n${sig}` },
+    { id: '2', created: '2026-12-12T10:00:00.000+0200', body: 'обычный комментарий' },
+    { id: '3', created: '2026-12-11T10:00:00.000+0200', body: `h2. Summary\nnew\n\n----\n${sig}` },
+  ];
+  const p = L.findJiraPlan(comments);
+  assert.equal(p.id, '3');
+  assert.equal(p.text, 'h2. Summary\nnew');
+  assert.equal(L.findJiraPlan([{ body: 'нет плана' }]), null);
+  assert.equal(L.findJiraPlan([]), null);
+});
+
+test('pickTaskPlan: сессия, Jira, запреты', () => {
+  const jira = { text: 'jira plan', at: 1000 };
+  const run = (planAsk, extra = {}) => ({ status: 'done', planAsk, ...extra });
+  assert.deepEqual(L.pickTaskPlan(null, null), { ok: false, reason: 'none' });
+  assert.equal(L.pickTaskPlan(null, jira).source, 'jira');
+  assert.equal(L.pickTaskPlan(run({ text: 'local', state: 'ask', at: 2000 }), jira).source, 'session');
+  assert.equal(L.pickTaskPlan(run({ text: 'local', state: 'declined', at: 500 }), jira).source, 'jira', 'в Jira свежее');
+  assert.equal(L.pickTaskPlan(run({ text: 'local', state: 'published', at: 500, publishedAt: 1500 }), jira).source, 'session');
+  assert.equal(L.pickTaskPlan(run(null), jira).source, 'jira', 'сессия без плана — берём из Jira');
+  assert.equal(L.pickTaskPlan(run({ text: 'x', state: 'draft' }), jira).reason, 'questions');
+  assert.equal(L.pickTaskPlan(run(null, { needsAnswer: true }), jira).reason, 'questions');
+  assert.equal(L.pickTaskPlan({ status: 'running' }, jira).reason, 'busy');
+});
+
+test('taskPrompt: утверждённый план заменяет разведку и план skill', () => {
+  const issue = { key: 'NHQ-1', fields: { summary: 'S' } };
+  const t = P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, skill: '# skill', plan: { text: '## Phases\n1. do it', source: 'jira' } });
+  assert.match(t, /## Утверждённый план задачи/);
+  assert.match(t, /опубликован комментарием в Jira/);
+  assert.match(t, /## Phases\n1\. do it/);
+  assert.ok(t.indexOf('Утверждённый план') < t.indexOf('# skill'));
+  assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, skill: '' }), /Утверждённый план/);
+});

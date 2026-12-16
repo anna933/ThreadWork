@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
 const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
@@ -42,7 +42,13 @@ const JIRA_READ_TOOLS = ["claude_ai_Atlassian", "claude_ai_Atlassian_MCP"].flatM
 ].map((t) => `mcp__${srv}__${t}`)).join(" ");
 // План задачи — только чтение: файлы, история git, Jira/Confluence (без Edit/Write и записи в git)
 const PLAN_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git grep:*)', 'Bash(git blame:*)', 'Bash(ls:*)', ...JIRA_READ_TOOLS.split(' ')].join(',');
-const PLAN_SIGNATURE = '_Prepared with Claude Code via ThreadWork._'; // план в Jira — на английском
+const PLAN_SIGNATURE = TASK_PLAN_SIGNATURE; // план в Jira — на английском
+// почему разработку без плана не начинаем (pickTaskPlan → reason)
+const PLAN_BLOCK = {
+  none: 'У задачи нет плана. Сначала составь его кнопкой «📝 План» — разработка пойдёт по нему.',
+  questions: 'В плане задачи остались вопросы — ответь на них в чате плана.',
+  busy: 'План задачи ещё составляется — дождись его.',
+};
 const DEV_EXTRA_TOOLS = 'Bash(MSBuild.exe:*) Bash(msbuild:*) Bash(vstest.console.exe:*) Bash(nuget:*) Bash(cd:*) Bash(ls:*) Bash(cat:*)' + ' ' + JIRA_READ_TOOLS;
 
 /** Текст skill threadwork-develop без frontmatter: сначала пользовательская версия (~/.claude/skills), потом встроенная. */
@@ -208,14 +214,16 @@ class DevRunner extends EventEmitter {
 
   /**
    * Новая разработка задачи: по линии (hq/dev) на каждую выбранную, в выбранных репозиториях.
-   * opts.model — модель, выбранная анализом; opts.answers — ответы разработчика на вопросы анализа.
+   * opts.model — модель, выбранная анализом; opts.answers — ответы разработчика на вопросы анализа;
+   * opts.plan — план задачи из findPlan (кнопка «В разработку» без него не запускает).
    */
   startTask(key, lines, repoNames, summary, opts = {}) {
     return lines.map((line) => {
       const r = this.runFor(key, line, summary);
       if (opts.model !== undefined) r.model = opts.model || '';
-      return this.enqueue(r, { kind: 'task', repoNames, model: opts.model, answers: opts.answers || '' },
-        `Разработка задачи (${line}): ${repoNames.join(', ')}${opts.model ? ` · модель ${opts.model}` : ''}`);
+      const plan = opts.plan?.ok ? { text: opts.plan.text, source: opts.plan.source } : null;
+      return this.enqueue(r, { kind: 'task', repoNames, model: opts.model, answers: opts.answers || '', plan },
+        `Разработка задачи (${line}): ${repoNames.join(', ')}${opts.model ? ` · модель ${opts.model}` : ''}${plan ? ` · по плану ${plan.source === 'jira' ? 'из Jira' : 'из сессии плана'}` : ''}`);
     });
   }
 
@@ -228,6 +236,23 @@ class DevRunner extends EventEmitter {
     // папка задач не задана — рабочая папка плана в данных приложения (worktree плану не нужен)
     if (!store.getSettings().dev.worktreesDir) r.dir = path.join(app.getPath('userData'), 'plans', key);
     return this.enqueue(r, { kind: 'plan' }, 'Составить план задачи');
+  }
+
+  /**
+   * План задачи для разработки: из сессии плана `KEY@plan` или из комментария ThreadWork в Jira (что свежее).
+   * issue — уже загруженная задача (иначе загружается). → pickTaskPlan + message, если плана нет.
+   */
+  async findPlan(key, issue) {
+    const run = this.runs.get(`${key}@plan`) || null;
+    let jiraPlan = null;
+    try {
+      const full = issue || await jira.getIssue(key);
+      jiraPlan = findJiraPlan(full.fields?.comment?.comments);
+    } catch (e) {
+      if (!run?.planAsk) throw new Error(`Не удалось прочитать комментарии ${key} в Jira, чтобы найти план: ${e.message}`);
+    }
+    const p = pickTaskPlan(run, jiraPlan);
+    return p.ok ? { ...p, planRunId: run?.id || null } : { ...p, message: PLAN_BLOCK[p.reason], planRunId: run?.id || null };
   }
 
   /** Опубликовать план комментарием в Jira (yes) или отказаться (no). */
@@ -664,6 +689,13 @@ class DevRunner extends EventEmitter {
         const repo = project.repos.find((x) => x.name === name);
         if (repo) await this.ensureRepo(r, repo, { branch, base: repo.bases?.[r.line] || r.line, mode: 'task' });
       }
+      // план: с кнопки он уже найден; запуск из анализа Open-задач берёт его, если есть
+      let plan = job.plan || null;
+      if (!plan) {
+        const p = await this.findPlan(r.key, issue).catch(() => null);
+        if (p?.ok) plan = { text: p.text, source: p.source };
+      }
+      if (plan) this.log(r, { kind: 'info', text: `План: ${plan.source === 'jira' ? 'комментарий ThreadWork в Jira' : 'из сессии плана'} — разведку и план Claude заново не составляет` });
       const skill = loadSkill();
       if (!skill) this.log(r, { kind: 'error', text: 'Skill threadwork-develop не найден — работаю по краткой инструкции' });
       const wiki = await this.wikiFor(settings);
@@ -671,7 +703,7 @@ class DevRunner extends EventEmitter {
       if (wiki) this.log(r, { kind: 'info', text: `Вики: ${wiki.dir} — правила фреймворка и знания оттуда${wiki.email ? `; след задачи — коммит в main вики${wiki.push ? ' с пушем' : ' без пуша'}` : '; git user.email в вики не задан — только чтение'}` });
       prompt = prompts.taskPrompt({
         issue, line: r.line, repos: r.repos.filter((x) => job.repoNames.includes(x.name)), dev: settings.dev,
-        skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r),
+        skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r), plan,
       });
       resume = false; // новая разработка — новая сессия
     } else if (job.kind === 'conflict' || job.kind === 'threads') {

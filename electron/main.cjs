@@ -256,7 +256,13 @@ function registerIpc() {
 
   handle('dev:list', () => runner.list().map((r) => runner.summary(r)));
   handle('dev:log', (id) => runner.fullLog(id));
-  handle('dev:startTask', (key, lines, repos, summary) => runner.startTask(key, lines, repos, summary));
+  // «В разработку» — только по плану задачи: без него (или с открытыми вопросами) не запускаем
+  handle('dev:findPlan', (key) => runner.findPlan(key));
+  handle('dev:startTask', async (key, lines, repos, summary) => {
+    const plan = await runner.findPlan(key);
+    if (!plan.ok) throw new Error(plan.message);
+    return runner.startTask(key, lines, repos, summary, { plan });
+  });
   handle('dev:startPlan', (key, summary) => runner.startPlan(key, summary));
   handle('dev:publishPlan', async (id, yes) => { const res = await runner.publishPlan(id, !!yes); updateBadge(); return res; });
   handle('dev:conflict', (mr) => runner.resolveConflict(mr));

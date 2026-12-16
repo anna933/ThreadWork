@@ -1062,6 +1062,40 @@ function extractTaskPlan(text) {
   return body.trim() ? body : null;
 }
 
+// Подпись под планом, который ThreadWork публикует комментарием в Jira: по ней план находится снова
+const TASK_PLAN_SIGNATURE = '_Prepared with Claude Code via ThreadWork._';
+
+/**
+ * Последний план задачи среди комментариев Jira (API v2, тело — wiki-разметка) по подписи ThreadWork.
+ * → { text, at, id } без подписи и разделителя `----` перед ней, или null.
+ */
+function findJiraPlan(comments, signature = TASK_PLAN_SIGNATURE) {
+  const list = (comments || []).filter((c) => String(c?.body || '').includes(signature));
+  if (!list.length) return null;
+  const c = list.reduce((a, b) => (Date.parse(b.created || 0) >= Date.parse(a.created || 0) ? b : a));
+  const body = String(c.body);
+  const text = body.slice(0, body.lastIndexOf(signature)).replace(/\s*-{4,}\s*$/, '').trim();
+  return text ? { text, at: Date.parse(c.created || 0) || 0, id: c.id || null } : null;
+}
+
+/**
+ * Какой план брать в разработку. planRun — запуск `KEY@plan` (или null), jiraPlan — из findJiraPlan.
+ * План из сессии годен, когда в нём нет открытых вопросов (опубликован, ждёт решения о публикации
+ * или от публикации отказались); из двух годных берётся более свежий. Пока план составляется или
+ * ждёт ответа на вопросы — разработку не начинаем, даже если в Jira лежит старый план.
+ * → { ok: true, source: 'session'|'jira', text, at, published } | { ok: false, reason }
+ */
+function pickTaskPlan(planRun, jiraPlan) {
+  const ask = planRun?.planAsk;
+  if (planRun && ['queued', 'preparing', 'running'].includes(planRun.status)) return { ok: false, reason: 'busy' };
+  if (planRun?.needsAnswer || ask?.state === 'draft') return { ok: false, reason: 'questions' };
+  const local = ask?.text && ['ask', 'published', 'declined'].includes(ask.state)
+    ? { ok: true, source: 'session', text: ask.text, at: ask.at || 0, published: ask.state === 'published' } : null;
+  const jira = jiraPlan?.text ? { ok: true, source: 'jira', text: jiraPlan.text, at: jiraPlan.at || 0, published: true } : null;
+  if (local && jira) return jira.at > (ask.publishedAt || local.at) ? jira : local;
+  return local || jira || { ok: false, reason: 'none' };
+}
+
 /** Строки таблицы Markdown `| a | b |` → ячейки. */
 function mdCells(line) {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
@@ -1133,5 +1167,5 @@ module.exports = {
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, NO_DEPLOY, parseComponents, planComponents,
-  TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, markdownToJiraWiki,
+  TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };

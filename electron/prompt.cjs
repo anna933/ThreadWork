@@ -125,8 +125,9 @@ function issueLines(issue) {
 /**
  * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
  * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом; wiki — { dir, email, push } или null.
+ * plan — утверждённый план задачи (кнопка «План»): { text, source: 'session'|'jira' } или null.
  */
-function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, components }) {
+function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, components, plan }) {
   const f = issue.fields || {};
   const L = [];
   L.push(`Разработай задачу Jira ${issue.key}: ${f.summary}`);
@@ -135,6 +136,7 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, comp
   L.push('', '## Рабочее место (каждый репозиторий — отдельный git worktree на ветке задачи; работай по указанному полному пути)', reposBlock(repos, line));
   L.push('Параллельно в других папках работают другие агенты над другими задачами — не трогай ничего вне текущей папки и перечисленных worktree.');
   if (answers?.trim()) L.push('', '## Ответы разработчика на вопросы по задаче', answers.trim(), 'Считай их частью требований (они важнее описания).');
+  if (plan?.text?.trim()) L.push('', planSection(plan));
   if (model) L.push('', `Модель для разработки выбрана анализом задач: ${model}. Модели субагентов по фазам — по матрице models.md, как велит skill.`);
   if (dev.extraInstructions?.trim()) L.push('', '## Дополнительные указания', dev.extraInstructions.trim());
   if (wiki?.dir) L.push('', wikiSection(wiki, issue.key));
@@ -146,6 +148,20 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, comp
     L.push('', '## Как работать', 'Изучи код и CLAUDE.md, реализуй задачу с тестами, собери и прогони тесты, закоммить, запушь ветку и создай MR (`glab mr create`).', QUESTION_RULE);
   }
   return L.join('\n');
+}
+
+/** Готовый план задачи для разработки: исследование и план уже сделаны, второй раз их не составлять. */
+function planSection(plan) {
+  return [
+    '## Утверждённый план задачи',
+    `План уже составлен кнопкой «План» в ThreadWork${plan.source === 'jira' ? ' и опубликован комментарием в Jira' : ''} и проверен человеком. Он заменяет шаги skill «explore» и «plan»: не составляй план заново и не повторяй разведку целиком.`,
+    '- Запиши план в файл задачи (`## Plan`, критерии приёмки — в `## Acceptance criteria`), поставь `**Status**: planned` и переходи к фазам.',
+    '- Уровень, фазы, критерии приёмки и модель для реализации бери из плана. Допущения из плана — тоже часть требований.',
+    '- Перед фазой коротко сверь с кодом файлы, которые она меняет. Если код противоречит плану (файла нет, логика иная), выбери безопасный вариант, отметь отклонение в файле задачи и в описании MR. Задавай QUESTION только если отклонение меняет смысл задачи.',
+    '- Свежие комментарии в Jira, появившиеся после плана, важнее плана.',
+    '',
+    plan.text.trim(),
+  ].join('\n');
 }
 
 function conflictPrompt({ key, mr, repo, summary }) {
@@ -330,4 +346,4 @@ function planPrompt({ issue, repos = [], wiki, extra, start = '=== PLAN ===', en
   return L.join('\n');
 }
 
-module.exports = { CONFLICT_CHECK, mergeCommitMsg, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection, planPrompt, issueLines };
+module.exports = { planSection, CONFLICT_CHECK, mergeCommitMsg, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection, planPrompt, issueLines };
