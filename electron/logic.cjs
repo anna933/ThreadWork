@@ -744,6 +744,44 @@ function parseQuestions(text) {
   return out;
 }
 
+// Компонент Jira «нет деплоя»: по правилу проекта не ставится вместе с другими
+const NO_DEPLOY = 'No deploy';
+
+/**
+ * Строка «COMPONENTS: A; B» из отчёта агента → имена из списка компонентов проекта (регистр, кавычки и
+ * разметка не важны, неизвестные отбрасываются). Берётся последняя такая строка. null — строки нет.
+ */
+function parseComponents(text, available) {
+  let last = null;
+  for (const line of String(text || '').split('\n')) {
+    const m = line.match(/^\s*(?:[-*]\s+)?[`*]*COMPONENTS[`*]*\s*:\s*(.*)$/i);
+    if (m) last = m[1];
+  }
+  if (last === null) return null;
+  const byLower = new Map((available || []).map((n) => [String(n).toLowerCase(), n]));
+  const out = [];
+  for (const raw of last.split(/[;,]/)) {
+    const n = byLower.get(raw.replace(/[`*"«»']/g, '').trim().toLowerCase());
+    if (n && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/**
+ * Что поменять в компонентах задачи: только добавляем (чужие компоненты не снимаем).
+ * Реальные компоненты вытесняют «No deploy»; «No deploy» ставится только на задачу без компонентов.
+ * → { add: [], remove: [] }
+ */
+function planComponents(current, picked) {
+  const cur = current || [];
+  const real = (picked || []).filter((n) => n !== NO_DEPLOY);
+  if (real.length) {
+    return { add: real.filter((n) => !cur.includes(n)), remove: cur.includes(NO_DEPLOY) ? [NO_DEPLOY] : [] };
+  }
+  if ((picked || []).includes(NO_DEPLOY) && !cur.length) return { add: [NO_DEPLOY], remove: [] };
+  return { add: [], remove: [] };
+}
+
 /**
  * Разбор ответа `claude -p "/usage"`: строки вида «Current session: 37% used · resets Dec 14, 3:30pm (Europe/Kyiv)».
  * → { limits: [{ key, label, used, left, resets }], details }
@@ -1017,5 +1055,5 @@ module.exports = {
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
-  pickInProgress,
+  pickInProgress, NO_DEPLOY, parseComponents, planComponents,
 };

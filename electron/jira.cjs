@@ -152,4 +152,22 @@ async function worklogs(key, startedAfterMs) {
   return r.worklogs || [];
 }
 
-module.exports = { myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };
+/** Компоненты проекта [{ name, description }], кэш на час. */
+const componentCache = new Map();
+async function projectComponents(projectKey) {
+  const c = componentCache.get(projectKey);
+  if (c && Date.now() - c.at < 3600000) return c.list;
+  const r = await request(`/rest/api/2/project/${encodeURIComponent(projectKey)}/components`);
+  const list = (r || []).map((x) => ({ name: x.name, description: x.description || '' }));
+  componentCache.set(projectKey, { at: Date.now(), list });
+  return list;
+}
+
+/** Добавить/снять компоненты задачи по именам (остальные компоненты не трогаются). */
+function updateComponents(key, add = [], remove = []) {
+  const ops = [...add.map((name) => ({ add: { name } })), ...remove.map((name) => ({ remove: { name } }))];
+  if (!ops.length) return Promise.resolve(null);
+  return request(`/rest/api/2/issue/${encodeURIComponent(key)}`, { method: 'PUT', body: { update: { components: ops } } });
+}
+
+module.exports = { projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };

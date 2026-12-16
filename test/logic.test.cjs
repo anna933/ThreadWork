@@ -331,6 +331,37 @@ test('parseQuestions', () => {
   assert.deepEqual(L.parseQuestions('никаких вопросов'), []);
 });
 
+test('parseComponents: последняя строка COMPONENTS, только известные имена', () => {
+  const av = ['Netevia HQ', 'HQ API', 'HQ Scheduler', 'No deploy'];
+  assert.equal(L.parseComponents('нет строки', av), null);
+  assert.deepEqual(L.parseComponents('COMPONENTS: старое\nОтчёт\n**COMPONENTS:** `netevia hq`; HQ API, Неизвестный; HQ API', av), ['Netevia HQ', 'HQ API']);
+  assert.deepEqual(L.parseComponents('- COMPONENTS: «No deploy»', av), ['No deploy']);
+  assert.deepEqual(L.parseComponents('COMPONENTS:', av), []);
+});
+
+test('planComponents: только добавляем, No deploy не вместе с другими', () => {
+  assert.deepEqual(L.planComponents([], ['HQ API']), { add: ['HQ API'], remove: [] });
+  assert.deepEqual(L.planComponents(['HQ API'], ['HQ API', 'Netevia HQ']), { add: ['Netevia HQ'], remove: [] });
+  assert.deepEqual(L.planComponents(['HQ Scheduler'], ['HQ API']), { add: ['HQ API'], remove: [] });
+  assert.deepEqual(L.planComponents(['No deploy'], ['HQ API']), { add: ['HQ API'], remove: ['No deploy'] });
+  assert.deepEqual(L.planComponents([], ['No deploy']), { add: ['No deploy'], remove: [] });
+  assert.deepEqual(L.planComponents(['HQ API'], ['No deploy']), { add: [], remove: [] });
+  assert.deepEqual(L.planComponents(['HQ API'], ['HQ API', 'No deploy']), { add: [], remove: [] });
+  assert.deepEqual(L.planComponents([], []), { add: [], remove: [] });
+});
+
+test('componentsSection и componentsPickPrompt', () => {
+  const list = [{ name: 'Netevia HQ', description: 'Netevia HQ (Production)' }, { name: 'No deploy' }];
+  const s = P.componentsSection(list);
+  assert.match(s, /COMPONENTS: /);
+  assert.match(s, /- Netevia HQ — Netevia HQ \(Production\)/);
+  assert.equal(P.componentsSection([]), '');
+  const p = P.componentsPickPrompt({ key: 'NHQ-1', summary: 'Тест', files: ['hq/master/MiddleWare/a.cs'], components: list });
+  assert.match(p, /NHQ-1/);
+  assert.match(p, /MiddleWare\/a\.cs/);
+  assert.match(p, /COMPONENTS: /);
+});
+
 test('quoteCmdArg', () => {
   assert.equal(L.quoteCmdArg('stream-json'), 'stream-json');
   assert.equal(L.quoteCmdArg('Bash(git:*),Bash(npm:*)'), '"Bash(git:*),Bash(npm:*)"');

@@ -7,7 +7,8 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents } = require('./logic.cjs');
+const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
 const MAX_ATTACH_COUNT = 10;
@@ -611,7 +612,7 @@ class DevRunner extends EventEmitter {
       if (wiki) this.log(r, { kind: 'info', text: `Вики: ${wiki.dir} — правила фреймворка и знания оттуда${wiki.email ? `; след задачи — коммит в main вики${wiki.push ? ' с пушем' : ' без пуша'}` : '; git user.email в вики не задан — только чтение'}` });
       prompt = prompts.taskPrompt({
         issue, line: r.line, repos: r.repos.filter((x) => job.repoNames.includes(x.name)), dev: settings.dev,
-        skill, answers: job.answers, model: job.model, wiki,
+        skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r),
       });
       resume = false; // новая разработка — новая сессия
     } else if (job.kind === 'conflict' || job.kind === 'threads') {
@@ -619,7 +620,7 @@ class DevRunner extends EventEmitter {
       const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr' });
       prompt = job.kind === 'conflict'
         ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws, summary: r.summary })
-        : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, conflict: job.conflict, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => '') });
+        : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, conflict: job.conflict, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => ''), components: await this.componentsFor(r) });
     } else if (job.kind === 'review') {
       await this.executeReview(r, job, settings.dev);
       return;
@@ -635,7 +636,7 @@ class DevRunner extends EventEmitter {
       }
       // мой логин — чтобы треды моего саморевью агент резолвил сам (ревьюер там я)
       const me = await gitlab.me().then((u) => u.username).catch(() => '');
-      prompt = prompts.reviewFixPrompt({ key: r.key, items: ws, host: settings.gitlab.host, me });
+      prompt = prompts.reviewFixPrompt({ key: r.key, items: ws, host: settings.gitlab.host, me, components: await this.componentsFor(r) });
       // resume остаётся: та же сессия, что и разработка, если она была
     } else {
       prompt = job.message;
@@ -819,6 +820,10 @@ class DevRunner extends EventEmitter {
       this.log(r, { kind: 'error', text: r.error });
     }
     await this.collectGitInfo(r).catch(() => {});
+    // MR создан или поправлен (ветка запушена) → у задачи в Jira обязательно должны быть компоненты
+    if (status === 'done' && r.line !== 'review' && r.repos.some((x) => x.git?.commits > 0 && x.git.unpushed === 0)) {
+      await this.ensureComponents(r);
+    }
     this.log(r, { kind: 'info', text: `Завершено: ${r.status}` });
     this.emit('finished', this.summary(r));
     this.pump();
@@ -1059,6 +1064,65 @@ class DevRunner extends EventEmitter {
     this.touch(r);
   }
 
+  /** Компоненты проекта Jira задачи — для промпта агента; ошибка не мешает запуску. */
+  async componentsFor(r) {
+    try { return await jira.projectComponents(r.key.split('-')[0]); }
+    catch (e) { this.log(r, { kind: 'error', text: `Jira: не удалось загрузить компоненты проекта — ${e.message}` }); return []; }
+  }
+
+  /** Изменённые файлы веток запуска (repo/путь) — для подбора компонентов, если агент их не назвал. */
+  async changedFiles(r) {
+    const files = [];
+    for (const repo of r.repos) {
+      if (!fs.existsSync(repo.worktree)) continue;
+      const out = await git(repo.worktree, ['diff', '--name-only', `origin/${repo.base}...HEAD`]).catch(() => '');
+      for (const f of out.split('\n').map((x) => x.trim()).filter(Boolean)) files.push(`${repo.name}/${f}`);
+    }
+    return files.slice(0, 300);
+  }
+
+  /**
+   * MR создан/поправлен → в задаче Jira должны быть компоненты. Пишет приложение, не агент:
+   * имена из строки COMPONENTS: отчёта агента, иначе (если у задачи компонентов нет) — подбор дешёвой моделью по файлам.
+   * Только добавляет; «No deploy» снимается, когда появляется настоящий компонент. Возвращает строку для лога или null.
+   */
+  async ensureComponents(r) {
+    if (r.line === 'review' || !r.key) return null;
+    try {
+      const available = await jira.projectComponents(r.key.split('-')[0]);
+      if (!available.length) return null;
+      const names = available.map((c) => c.name);
+      const issue = await jira.getIssue(r.key);
+      const current = (issue.fields.components || []).map((c) => c.name);
+      let picked = parseComponents(r.report, names) || [];
+      let how = 'по отчёту агента';
+      if (!picked.length) {
+        if (current.length) return null; // агент не назвал, а в задаче они уже есть — не трогаем
+        const files = await this.changedFiles(r);
+        if (files.length) {
+          const res = await summarizer.runClaude(prompts.componentsPickPrompt({ key: r.key, summary: r.summary, files, components: available }), store.getSettings().dev.summaryModel || 'haiku');
+          picked = parseComponents(res.text, names) || [];
+          how = 'подобраны по изменённым файлам';
+        }
+      }
+      const plan = planComponents(current, picked);
+      if (!plan.add.length && !plan.remove.length) {
+        if (current.length) return null;
+        const text = `Jira: не удалось определить компоненты ${r.key} — поставь их в задаче вручную`;
+        this.log(r, { kind: 'error', text });
+        return text;
+      }
+      await jira.updateComponents(r.key, plan.add, plan.remove);
+      const text = `Jira: компоненты ${r.key} — добавлены ${plan.add.join(', ') || '—'}${plan.remove.length ? `, снято ${plan.remove.join(', ')}` : ''} (${how})`;
+      this.log(r, { kind: 'info', text });
+      return text;
+    } catch (e) {
+      const text = `Jira: не удалось поставить компоненты ${r.key} — ${e.message}`;
+      this.log(r, { kind: 'error', text });
+      return text;
+    }
+  }
+
   /** Push веток с новыми коммитами и draft MR там, где его ещё нет. Только по кнопке пользователя. */
   async pushAndMr(id) {
     const r = this.runs.get(id);
@@ -1087,6 +1151,10 @@ class DevRunner extends EventEmitter {
     }
     for (const t of results) this.log(r, { kind: 'info', text: t });
     await this.collectGitInfo(r);
+    if (results.some((t) => t.includes('запушено'))) {
+      const c = await this.ensureComponents(r);
+      if (c) results.push(c);
+    }
     return results;
   }
 
