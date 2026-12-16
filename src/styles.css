@@ -170,6 +170,10 @@ li:hover > .copyline, p:hover > .copyline, .copyline:focus-visible, .copyline.do
 .runs { width: 340px; flex: none; border-right: 1px solid var(--border); overflow: auto; background: var(--surface); }
 .run { padding: 9px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
 .run.sel { background: var(--sel); }
+/* новый ответ Claude, чат ещё не открывали */
+.run.unread { box-shadow: inset 3px 0 0 var(--accent); }
+.run.unread .small { font-weight: 600; }
+.newdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; }
 .rundetail { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
 .log { flex: 1; overflow: auto; font-family: var(--mono); font-size: 12px; padding: 10px 14px; background: var(--surface-2); }
 .log div { white-space: pre-wrap; word-break: break-word; padding: 1px 0; }
