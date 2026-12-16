@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, Chip } from './ui.jsx';
+import { minutesUp } from './timemath.mjs';
 
 const KINDS = [
   ['research', 'Claude AI Research'],
@@ -47,7 +48,7 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
 
   const pending = data.pending.filter((p) => p.key === issueKey && p.ms >= 30000);
   const logged = data.logged.filter((l) => l.key === issueKey);
-  const minOf = (p) => mins[p.id] ?? String(Math.round(p.ms / 60000));
+  const minOf = (p) => mins[p.id] ?? String(minutesUp(p.ms));
 
   async function send(items) {
     setBusy(true); setMsg(null);
@@ -62,7 +63,7 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
   function toggleManual() {
     // учёта по видам по этой задаче ещё не было — подсказать общее время агента
     if (!open && !pending.length && !logged.length && agentSeconds >= 60 && !manual.minutes) {
-      setManual((m) => ({ ...m, minutes: String(Math.round(agentSeconds / 60)) }));
+      setManual((m) => ({ ...m, minutes: String(minutesUp(agentSeconds * 1000)) }));
     }
     setOpen(!open);
   }
@@ -154,13 +155,13 @@ export default function Time({ go }) {
 
   if (!data) return <div className="empty">Загружаю…</div>;
 
-  // значение строки: правка человека поверх накопленного (минуты округляются вверх только с 30 секунд)
+  // значение строки: правка человека поверх накопленного (минуты всегда округляются вверх; меньше 30 секунд по умолчанию не отмечаем)
   const row = (p) => {
-    const auto = Math.round(p.ms / 60000);
+    const auto = minutesUp(p.ms);
     const e = edits[p.id] || {};
     return {
       // пока агент по задаче работает, строку не отмечаем: время ещё растёт (отметить можно вручную)
-      on: e.on ?? (auto >= 1 && !busyKeys.has(p.key)),
+      on: e.on ?? (p.ms >= 30000 && !busyKeys.has(p.key)),
       minutes: e.minutes ?? String(auto),
       description: e.description ?? `${label(p.activity)} (ThreadWork)`,
       auto,
