@@ -23,6 +23,38 @@ const COMMON_RULES = [
   'Не пиши комментарии в GitLab и Jira, не резолвь треды, не меняй статусы задач.',
 ];
 
+function componentLines(components) {
+  return components.map((c) => `- ${c.name}${c.description ? ` — ${String(c.description).replace(/\s+/g, ' ').trim()}` : ''}`);
+}
+const COMPONENTS_RULE = '«No deploy» — только если изменения не затрагивают ни одного деплоируемого проекта, и никогда вместе с другими компонентами.';
+
+/**
+ * Компоненты Jira: агент называет их строкой «COMPONENTS: …» в отчёте, а в задачу их ставит ThreadWork
+ * (агентам Jira только на чтение). components: [{ name, description }] — компоненты проекта.
+ */
+function componentsSection(components) {
+  if (!components?.length) return '';
+  return [
+    '## Компоненты Jira',
+    'У задачи с MR обязательно должны быть компоненты — деплоируемые проекты, которые затрагивают изменения. Сам в Jira не пиши: ThreadWork поставит компоненты по твоему отчёту.',
+    'Компоненты проекта:',
+    ...componentLines(components),
+    `Последней строкой итогового отчёта выведи \`COMPONENTS: <имя>; <имя>\` — точные имена из списка, все компоненты, которые затрагивают изменения задачи целиком (не только этого раунда). ${COMPONENTS_RULE}`,
+    'Если работа остановлена вопросом (QUESTION) и ничего не запушено — эту строку не выводи.',
+  ].join('\n');
+}
+
+/** Запасной выбор компонентов дешёвой моделью по списку изменённых файлов (агент их не назвал). */
+function componentsPickPrompt({ key, summary, files, components }) {
+  return [
+    `Выбери компоненты Jira для задачи ${key}${summary ? ` «${summary}»` : ''} по списку изменённых в её MR файлов.`,
+    'Компонент — деплоируемый проект, который затрагивают изменения. Не используй инструменты, только текст ниже.',
+    '', 'Компоненты проекта:', ...componentLines(components),
+    '', `Изменённые файлы (репозиторий/путь):`, ...(files.length ? files.map((f) => `- ${f}`) : ['(список пуст)']),
+    '', `Ответь одной строкой \`COMPONENTS: <имя>; <имя>\` — точные имена из списка. ${COMPONENTS_RULE} Не уверен — выбери самый вероятный компонент.`,
+  ].join('\n');
+}
+
 /**
  * Секция про hq-llm-wiki: правила фреймворка — из вики (копия в master/ устарела), знания — из её страниц,
  * в конце — след задачи (страница + хук) и коммит только своих файлов в main вики. wiki: { dir, email, push }
@@ -61,7 +93,7 @@ function wikiSection({ dir, email, push }, key) {
  * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
  * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом; wiki — { dir, email, push } или null.
  */
-function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki }) {
+function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, components }) {
   const f = issue.fields || {};
   const L = [];
   L.push(`Разработай задачу Jira ${issue.key}: ${f.summary}`);
@@ -89,6 +121,7 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki }) {
   if (model) L.push('', `Модель для разработки выбрана анализом задач: ${model}. Модели субагентов по фазам — по матрице models.md, как велит skill.`);
   if (dev.extraInstructions?.trim()) L.push('', '## Дополнительные указания', dev.extraInstructions.trim());
   if (wiki?.dir) L.push('', wikiSection(wiki, issue.key));
+  if (components?.length) L.push('', componentsSection(components));
   if (skill) {
     L.push('', '---', '', 'Выполни задачу по skill `threadwork-develop` — его текст ниже, следуй ему полностью: шаги, readiness gate, тесты, push и создание MR.', '', skill);
   } else {
@@ -115,9 +148,9 @@ function conflictPrompt({ key, mr, repo, summary }) {
   ].join('\n');
 }
 
-function threadsPrompt({ key, mr, repo, threads, host, me, conflict }) {
+function threadsPrompt({ key, mr, repo, threads, host, me, conflict, components }) {
   // те же правила, что у «Исправить замечания»: исправить, запушить, ответить в каждом треде (Duo и своё саморевью — резолвить)
-  if (host) return reviewFixPrompt({ key, items: [{ mr, repo, threads, conflict }], host, me });
+  if (host) return reviewFixPrompt({ key, items: [{ mr, repo, threads, conflict }], host, me, components });
   const L = [
     `К MR ${mr.ref} (${key}, ветка \`${mr.source_branch}\`) есть нерешённые замечания. Работай в ${repo.worktree ? `worktree \`${String(repo.worktree).replace(/\\/g, '/')}\` (${repo.name})` : `подпапке \`${repo.name}/\``}.`,
     '',
@@ -143,7 +176,7 @@ function threadsPrompt({ key, mr, repo, threads, host, me, conflict }) {
  * Исправить замечания ревьюеров по всем MR задачи, запушить ветки и ответить в каждом треде GitLab.
  * items: [{ mr, repo: { name, branch, base }, threads }]
  */
-function reviewFixPrompt({ key, items, host, me }) {
+function reviewFixPrompt({ key, items, host, me, components }) {
   const conflicts = items.filter((it) => it.conflict);
   const L = [
     `По MR задачи ${key} ревьюеры оставили замечания, которые ждут ответа автора. Пройди по каждому: исправь, если оно по делу, и ответь в его треде в GitLab.`,
@@ -189,6 +222,7 @@ function reviewFixPrompt({ key, items, host, me }) {
   L.push('', '## В конце');
   L.push(`Отчёт по-русски по пунктам: ${conflicts.length ? 'какие файлы конфликтовали и как разрешено; ' : ''}номер замечания → исправлено (коммит) / не исправлено (почему) / вопрос. Отдельно: что запушено и результат тестов.`);
   L.push(QUESTION_RULE);
+  if (components?.length) L.push('', componentsSection(components));
   return L.join('\n');
 }
 
@@ -230,4 +264,4 @@ function reviewWorktreeSection(wt) {
   ].join('\n');
 }
 
-module.exports = { CONFLICT_CHECK, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };
+module.exports = { CONFLICT_CHECK, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection };
