@@ -580,6 +580,22 @@ test('conflictPrompt is self-contained for a fresh session', () => {
   assert.match(p, /git merge origin\/dev/);
 });
 
+test('conflict prompts: проверка по месту конфликта, без полной сборки и «чини до зелёного»', () => {
+  const { conflictPrompt, reviewFixPrompt, CONFLICT_CHECK } = require('../electron/prompt.cjs');
+  assert.match(CONFLICT_CHECK, /сабмодуле.*ничего не собирай/);
+  assert.match(CONFLICT_CHECK, /только проект\(ы\) с этими файлами/);
+  assert.match(CONFLICT_CHECK, /сборку проверит CI/);
+  const p = conflictPrompt({ key: 'NHQ-1', mr: { ref: 'hq!1', source_branch: 'f', target_branch: 'dev' }, repo: { name: 'hq' } });
+  assert.ok(p.includes(CONFLICT_CHECK));
+  assert.doesNotMatch(p, /Чини, пока не станет зелёным/);
+  const mr = { ref: 'hq!1', url: 'u', projectPath: 'hq/hq', iid: 1, source_branch: 'f', target_branch: 'hq' };
+  const rf = reviewFixPrompt({ key: 'NHQ-1', host: 'h', me: 'anna', items: [{ mr, repo: { name: 'hq' }, threads: [], conflict: true }] });
+  assert.ok(rf.includes(CONFLICT_CHECK));
+  assert.doesNotMatch(rf, /собери проект и прогони тесты; закоммить merge/);
+  const plain = reviewFixPrompt({ key: 'NHQ-1', host: 'h', me: 'anna', items: [{ mr, repo: { name: 'hq' }, threads: [] }] });
+  assert.ok(!plain.includes(CONFLICT_CHECK));
+});
+
 test('myReview: approval kept by GitLab after new commits stays approved, with a note', () => {
   const L2 = require('../electron/logic.cjs');
   const resolved = [{ notes: [{ author: { username: 'anna' }, body: 'fix', resolvable: true, resolved: true, created_at: '2026-12-09T00:00:00Z' }] }];
