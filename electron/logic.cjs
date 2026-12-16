@@ -657,6 +657,18 @@ function submoduleProjects(gitmodulesText, baseProjectPath = '') {
 }
 
 /**
+ * Ветка уже смержена: HEAD ветки — последний коммит смерженного MR или один из его коммитов.
+ * После squash-merge с удалением ветки её коммиты не попадают в целевую ветку, и push заново создал бы ветку
+ * и draft MR с теми же коммитами (так появился дубль hq.tests!374 после !338). Новые коммиты после merge — не совпадение.
+ * merged — [{ iid, sha, web_url, commits: [sha] }]. Возвращает такой MR или null.
+ */
+function mergedMrFor(headSha, merged) {
+  const h = String(headSha || '').trim();
+  if (!h) return null;
+  return (merged || []).find((m) => m.sha === h || (m.commits || []).includes(h)) || null;
+}
+
+/**
  * Порядок пуша веток задачи: сначала сабмодули, потом репозитории, которые на них ссылаются.
  * Иначе указатель сабмодуля в MR родителя какое-то время смотрит на коммит, которого нет на сервере.
  * gitmodules — { [имя репозитория]: текст его .gitmodules }. Остальной порядок не меняется.
@@ -1164,7 +1176,7 @@ module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
-  projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder,
+  projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,

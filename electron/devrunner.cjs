@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
 const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
@@ -1230,6 +1230,21 @@ class DevRunner extends EventEmitter {
     }
   }
 
+  /** Смерженный MR, в который уже вошёл HEAD ветки repo, или null (ошибка GitLab — null: push не блокируем). */
+  async mergedMrOf(repo) {
+    try {
+      const head = (await git(repo.worktree, ['rev-parse', 'HEAD'])).trim();
+      const base = `projects/${encodeURIComponent(repo.gitlab)}/merge_requests`;
+      const list = await gitlab.api(`${base}?state=merged&source_branch=${encodeURIComponent(repo.branch)}&per_page=20`);
+      const merged = [];
+      for (const m of list || []) {
+        const commits = m.sha === head ? [] : await gitlab.api(`${base}/${m.iid}/commits?per_page=100`).catch(() => []);
+        merged.push({ iid: m.iid, sha: m.sha, web_url: m.web_url, commits: (commits || []).map((c) => c.id) });
+      }
+      return mergedMrFor(head, merged);
+    } catch { return null; }
+  }
+
   /** Push веток с новыми коммитами и draft MR там, где его ещё нет. Только по кнопке пользователя. */
   async pushAndMr(id) {
     const r = this.runs.get(id);
@@ -1243,6 +1258,9 @@ class DevRunner extends EventEmitter {
     for (const repo of pushOrder(r.repos, gitmodules)) {
       if (!repo.git?.commits && !repo.git?.unpushed) { results.push(`${repo.name}: нет коммитов — пропущен`); continue; }
       if (repo.git.uncommitted) { results.push(`${repo.name}: есть незакоммиченные изменения — пропущен`); continue; }
+      // ветка уже смержена (squash + удаление ветки): push создал бы её заново и дубль draft MR с теми же коммитами
+      const merged = await this.mergedMrOf(repo);
+      if (merged) { results.push(`${repo.name}: ветка уже смержена в ${merged.web_url} — новых коммитов нет, пропущен`); continue; }
       await git(repo.worktree, ['push', '-u', 'origin', repo.branch]);
       const existing = await gitlab.api(`projects/${encodeURIComponent(repo.gitlab)}/merge_requests?state=opened&source_branch=${encodeURIComponent(repo.branch)}`);
       if (existing.length) {

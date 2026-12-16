@@ -786,6 +786,16 @@ test('pushOrder: сабмодуль пушится раньше родителя
   assert.deepEqual(L.pushOrder(undefined), []);
 });
 
+test('mergedMrFor: ветка после squash-merge не пушится заново, новые коммиты — пушатся', () => {
+  const merged = [{ iid: 338, sha: 'aaa', web_url: 'u338', commits: ['aaa', 'bbb', 'ccc'] }];
+  assert.equal(L.mergedMrFor('aaa', merged).iid, 338); // HEAD = последний коммит смерженного MR
+  assert.equal(L.mergedMrFor('bbb\n', merged).iid, 338); // HEAD позади (старый worktree)
+  assert.equal(L.mergedMrFor('ddd', merged), null); // после merge появились новые коммиты
+  assert.equal(L.mergedMrFor('aaa', []), null);
+  assert.equal(L.mergedMrFor('', merged), null);
+  assert.equal(L.mergedMrFor('aaa', undefined), null);
+});
+
 test('unread: новый ответ Claude после последнего открытия чата', async () => {
   const U = await import('../src/unread.mjs');
   const done = { id: 'A@hq', status: 'done', finishedAt: 2000 };
