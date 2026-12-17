@@ -900,6 +900,17 @@ function pickInProgress(list) {
     || null;
 }
 
+/**
+ * Почему по задаче нельзя начать новую разработку: по одной из линий (hq/dev) Claude уже работает, в очереди
+ * или ждёт ответа. Запуски плана и ревью не мешают. runs — запуски задачи. → текст причины или null.
+ */
+function devBusy(runs) {
+  const r = (runs || []).find((x) => x.line !== "plan" && x.line !== "review"
+    && (x.needsAnswer || ["running", "preparing", "queued"].includes(x.status)));
+  if (!r) return null;
+  return r.needsAnswer ? `Разработка уже идёт (${r.line}): Claude ждёт ответа в чате` : `Разработка уже идёт (${r.line}) — открой её чат`;
+}
+
 /** Для агента: обращаться к разработчику без рода (одной строкой, без %: идёт через cmd.exe). */
 const NEUTRAL_NOTE = 'When you write to the developer in Russian, use gender-neutral wording: never guess their gender, avoid gendered past-tense verbs and adjectives about them (write «изменения готовы», «проверь, пожалуйста», «нужно проверить» instead of «ты сделал(а)», «ты прав(а)», «сам(а)»).';
 
@@ -1178,6 +1189,6 @@ module.exports = {
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
-  pickInProgress, NO_DEPLOY, parseComponents, planComponents,
+  pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };

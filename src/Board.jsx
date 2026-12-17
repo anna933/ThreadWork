@@ -203,9 +203,17 @@ function planBlocked(planRun) {
   return null;
 }
 
-/** «В разработку»: разработка идёт по плану задачи, без плана не запускается. */
+/** Разработка по задаче уже идёт (линия hq/dev работает, в очереди или ждёт ответа) — как devBusy в logic.cjs. */
+function devBusy(runs) {
+  const r = runs.find((x) => x.line !== 'plan' && x.line !== 'review'
+    && (x.needsAnswer || ['running', 'preparing', 'queued'].includes(x.status)));
+  if (!r) return null;
+  return r.needsAnswer ? `Разработка уже идёт (${r.line}): Claude ждёт ответа в чате` : `Разработка уже идёт (${r.line}) — открой её чат`;
+}
+
+/** «В разработку»: по плану задачи, без плана не запускается; пока разработка идёт — неактивна. */
 function StartButton({ runs, onStart, small }) {
-  const blocked = planBlocked(runs.find((r) => r.line === 'plan'));
+  const blocked = devBusy(runs) || planBlocked(runs.find((r) => r.line === 'plan'));
   return (
     <button className={small ? 'small' : undefined} disabled={!!blocked}
       title={blocked || 'Разработка по плану задачи (из сессии плана или из комментария в Jira). Без плана не запускается.'}

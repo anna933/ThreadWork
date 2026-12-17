@@ -259,6 +259,8 @@ function registerIpc() {
   // «В разработку» — только по плану задачи: без него (или с открытыми вопросами) не запускаем
   handle('dev:findPlan', (key) => runner.findPlan(key));
   handle('dev:startTask', async (key, lines, repos, summary) => {
+    const busy = require('./logic.cjs').devBusy(runner.list().filter((r) => r.key === key));
+    if (busy) throw new Error(busy);
     const plan = await runner.findPlan(key);
     if (!plan.ok) throw new Error(plan.message);
     return runner.startTask(key, lines, repos, summary, { plan });

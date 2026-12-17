@@ -945,3 +945,12 @@ test('taskPrompt: утверждённый план заменяет разве�
   assert.ok(t.indexOf('Утверждённый план') < t.indexOf('# skill'));
   assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, skill: '' }), /Утверждённый план/);
 });
+
+test('devBusy: идущая разработка блокирует новый запуск, план и ревью — нет', () => {
+  assert.equal(L.devBusy([]), null);
+  assert.equal(L.devBusy([{ line: 'plan', status: 'running' }, { line: 'review', status: 'queued' }]), null);
+  assert.equal(L.devBusy([{ line: 'hq', status: 'done' }, { line: 'dev', status: 'failed' }]), null);
+  assert.match(L.devBusy([{ line: 'hq', status: 'running' }]), /уже идёт \(hq\)/);
+  assert.match(L.devBusy([{ line: 'dev', status: 'queued' }]), /уже идёт \(dev\)/);
+  assert.match(L.devBusy([{ line: 'hq', status: 'idle', needsAnswer: true }]), /ждёт ответа/);
+});
