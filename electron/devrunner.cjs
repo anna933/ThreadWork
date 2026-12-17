@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, myOpenThreads, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
+const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
 const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
@@ -401,16 +401,20 @@ class DevRunner extends EventEmitter {
    * правила ревью — из ветки, куда вливается MR (если ревью идёт в клоне репозитория MR), иначе из основной.
    * Рабочая папка не меняется: только git fetch и git show.
    */
-  /** Мои нерешённые треды в MR (свежие, прямо из GitLab) и стоит ли мой апрув. */
-  async myReviewState(mr) {
+  /**
+   * Мои нерешённые треды в MR (свежие, прямо из GitLab), стоит ли мой апрув и почему апрув предлагать нельзя
+   * (reasons: открытые треды, critical/major в Summary или в отчёте агента report, вердикт «нужны изменения»).
+   */
+  async myReviewState(mr, report = '') {
     const me = (await gitlab.me()).username;
     const base = `projects/${encodeURIComponent(mr.projectPath)}/merge_requests/${mr.iid}`;
     const [disc, appr] = await Promise.all([gitlab.api(`${base}/discussions?per_page=100`), gitlab.api(`${base}/approvals`)]);
     // раунд ревью = моя заметка «mr-review Summary»; после двух раундов новые замечания идут мне на решение
     const rounds = (disc || []).flatMap((d) => d.notes || [])
       .filter((n) => !n.system && n.author?.username === me && /^mr-review\s+summary/i.test(String(n.body || '').trim())).length;
+    const { open, reasons } = approvalBlockers({ discussions: disc || [], me, report });
     return {
-      open: myOpenThreads(disc || [], me),
+      open, reasons,
       approvedByMe: (appr?.approved_by || []).some((a) => a.user?.username === me),
       rounds,
     };
@@ -428,9 +432,33 @@ class DevRunner extends EventEmitter {
     } else {
       ask.state = 'declined';
       this.log(r, { kind: 'user', text: `Апрув не ставлю: ${ref}` });
+      this.pickReviewSession(r, ref);
     }
     this.touch(r);
     return ask;
+  }
+
+  /**
+   * Чат ревью продолжает сессию выбранного MR. При ревью нескольких MR сессий несколько, и без выбора
+   * поле ввода было мёртвым («Сессии ещё нет»): после «Нет» на апрув сказать Claude, что не так, было некуда.
+   */
+  pickReviewSession(r, ref) {
+    const s = (r.reviewSessions || []).find((x) => x.ref === ref);
+    if (!s?.sessionId) return false;
+    r.sessionId = s.sessionId;
+    r.cwd = s.cwd;
+    r.chatRef = ref;
+    this.touch(r);
+    return true;
+  }
+
+  /** Выбор MR для чата ревью (кнопкой над полем ввода). */
+  selectReviewSession(id, ref) {
+    const r = this.runs.get(id);
+    if (!r) throw new Error('Запуск не найден');
+    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error('Ревью ещё идёт — дождись окончания');
+    if (!this.pickReviewSession(r, ref)) throw new Error(`Сессии ревью ${ref} нет`);
+    return this.summary(r);
   }
 
   async reviewAssets(r, mr, target) {
@@ -751,6 +779,8 @@ class DevRunner extends EventEmitter {
     if (r.line === 'plan') {
       spawnOpts = { ...spawnOpts, permissionMode: 'default', allowedTools: PLAN_TOOLS, addDirs: [...(spawnOpts.addDirs || []), ...(r.planRepos || []).map((x) => x.path)] };
     }
+    // чат ревью (например, после «Нет» на апрув) — инструменты ревью: читать код и писать в MR, но не править файлы
+    if (r.line === 'review') spawnOpts = { ...spawnOpts, permissionMode: 'default', allowedTools: REVIEW_TOOLS };
     if (job.kind === 'conflict') {
       const d = settings.dev;
       spawnOpts = { model: d.conflictModel ?? 'sonnet', effort: d.conflictEffort ?? 'medium' };
@@ -778,6 +808,8 @@ class DevRunner extends EventEmitter {
     r.context = null;
     r.approvalAsks = [];
     r.findingAsks = [];
+    r.reviewSessions = []; // { ref, sessionId, cwd } — чтобы чат мог продолжить ревью любого MR
+    r.chatRef = null;
     const done = (mr, status, text) => {
       const item = { ref: mr.ref, url: mr.url, status, text: String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
       r.reviewResults.push(item);
@@ -849,16 +881,19 @@ class DevRunner extends EventEmitter {
           }
         }
         const st = statusOf(out);
-        // ревью коллеги прошло, моих открытых замечаний не осталось, апрува нет → спросить, ставить ли апрув
+        if (track.sessionId) r.reviewSessions.push({ ref: mr.ref, sessionId: track.sessionId, cwd: target.cwd });
+        // ревью коллеги прошло, блокирующих замечаний нет, апрува нет → спросить, ставить ли апрув.
+        // Есть critical/major (открытый тред, Summary или отчёт агента) — апрув не предлагаем и показываем почему.
         // (если новые замечания ждут моего решения — про апрув пока не спрашиваем)
         if (st === 'done' && !r.self && mr.iid && !pending) {
           try {
-            const s = await this.myReviewState(mr);
-            if (!s.open.length && !s.approvedByMe) {
+            const s = await this.myReviewState(mr, out.result?.text);
+            if (s.reasons.length) {
+              r.approvalAsks.push({ ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, state: 'blocked', reasons: s.reasons });
+              this.log(r, { kind: 'info', text: `[${mr.ref}] апрув не предлагаю: ${s.reasons.join('; ')}` });
+            } else if (!s.approvedByMe) {
               r.approvalAsks.push({ ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, state: 'ask' });
-              this.log(r, { kind: 'info', text: `[${mr.ref}] моих открытых замечаний нет — спрашиваю про апрув` });
-            } else if (s.open.length) {
-              this.log(r, { kind: 'info', text: `[${mr.ref}] моих открытых замечаний: ${s.open.length} — апрув не предлагаю` });
+              this.log(r, { kind: 'info', text: `[${mr.ref}] блокирующих замечаний нет — спрашиваю про апрув` });
             }
           } catch (e) { this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось проверить замечания после ревью: ${e.message}` }); }
         }
@@ -879,9 +914,13 @@ class DevRunner extends EventEmitter {
       if (target.cleanup) { try { target.cleanup(); } catch { /* ignore */ } }
     }
     if (r.stopRequested) stopped = true;
-    // у параллельных ревью сессий несколько — продолжать «ту же сессию» нельзя;
-    // у одного MR сессию оставляем (даже если временный клон удалён — папку пересоздадим при продолжении)
-    if (prepared.length > 1) { r.sessionId = null; r.cwd = null; }
+    // у параллельных ревью сессий несколько: чат продолжает сессию одного MR — сначала того, где апрув не предложен
+    // или ждёт решения; другой MR выбирается кнопкой над полем ввода (временный клон пересоздадим при продолжении)
+    if (prepared.length > 1) {
+      const first = r.approvalAsks.find((a) => a.state === 'blocked') || r.approvalAsks.find((a) => a.state === 'ask');
+      const pick = [first?.ref, ...r.reviewSessions.map((x) => x.ref)].find((ref) => ref && r.reviewSessions.some((x) => x.ref === ref));
+      if (!pick || !this.pickReviewSession(r, pick)) { r.sessionId = null; r.cwd = null; }
+    }
     await this.finish(r, stopped ? 'stopped' : failed ? 'failed' : 'done', lastErr);
   }
 
@@ -904,8 +943,12 @@ class DevRunner extends EventEmitter {
       if (ask.cleanupDir) { try { rmForce(ask.cleanupDir); this.log(r, { kind: 'info', text: `[${ask.ref}] временный клон удалён` }); } catch { /* не критично */ } }
       // открытых моих замечаний не осталось и апрува нет → спросить про апрув
       try {
-        const s = await this.myReviewState(ask);
-        if (!s.open.length && !s.approvedByMe && !r.approvalAsks.some((a) => a.ref === ask.ref)) {
+        const s = await this.myReviewState(ask, out.result?.text);
+        r.approvalAsks = r.approvalAsks.filter((a) => a.ref !== ask.ref || a.state !== 'blocked');
+        if (s.reasons.length) {
+          r.approvalAsks.push({ ref: ask.ref, url: ask.url, projectPath: ask.projectPath, iid: ask.iid, state: 'blocked', reasons: s.reasons });
+          this.log(r, { kind: 'info', text: `[${ask.ref}] апрув не предлагаю: ${s.reasons.join('; ')}` });
+        } else if (!s.approvedByMe && !r.approvalAsks.some((a) => a.ref === ask.ref)) {
           r.approvalAsks.push({ ref: ask.ref, url: ask.url, projectPath: ask.projectPath, iid: ask.iid, state: 'ask' });
         }
       } catch { /* не критично */ }

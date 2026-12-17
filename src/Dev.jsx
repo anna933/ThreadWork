@@ -308,13 +308,21 @@ function RunDetail({ run }) {
           ))}
         </div>
       )}
+      {isReview && !active && (run.reviewSessions || []).length > 1 && (
+        <div className="xs muted" style={{ padding: '4px 14px', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          Чат с ревью:
+          {run.reviewSessions.map((s) => (
+            <button key={s.ref} className={`small ${run.chatRef === s.ref ? 'primary' : ''}`} onClick={act(() => api.devReviewSession(run.id, s.ref))}>{s.ref}</button>
+          ))}
+        </div>
+      )}
       <div className={`composer ${drag ? 'drag' : ''}`}
         onDragOver={(e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); setDrag(true); } }}
         onDragLeave={() => setDrag(false)}
         onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}>
         <input ref={fileRef} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
         <button title="Приложить файлы (можно и вставить скриншот Ctrl+V или перетащить файлы сюда)" disabled={!run.sessionId} onClick={() => fileRef.current?.click()}>📎</button>
-        <textarea placeholder={!run.sessionId ? 'Сессии ещё нет' : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)'}
+        <textarea placeholder={!run.sessionId ? (isReview && (run.reviewSessions || []).length > 1 ? 'Выбери MR выше — сообщение продолжит его сессию ревью' : 'Сессии ещё нет') : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)'}
           value={msg} onChange={(e) => setMsg(e.target.value)}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
           onKeyDown={(e) => {

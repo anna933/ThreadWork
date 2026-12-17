@@ -309,6 +309,7 @@ function registerIpc() {
     if (yes) { refreshReviews(); refreshBoard(); }
     return ask;
   });
+  handle('dev:reviewSession', (id, ref) => runner.selectReviewSession(id, ref));
   handle('dev:continue', (id, msg, files) => runner.continue(id, msg, files));
   handle('cc:sessions', () => require('./ccsessions.cjs').list(new Set(runner.list().map((r) => r.sessionId).filter(Boolean))));
   handle('cc:models', () => {

@@ -262,6 +262,44 @@ test('myOpenThreads: только мои нерешённые треды', () =>
   assert.equal(t[0].lastBody, 'fixed in abc');
 });
 
+test('severityCounts: числа critical/major в отчёте и Summary', () => {
+  assert.deepEqual(L.severityCounts('mr-review Summary (head x): 0 critical / 1 major / 4 minor / 2 trivial'), { critical: 0, major: 1 });
+  assert.deepEqual(L.severityCounts('Опубликовано: **critical**: 2, major — 3'), { critical: 2, major: 3 });
+  assert.deepEqual(L.severityCounts('Опубликовано замечание [major] про null и [major] про гонку'), { critical: 0, major: 2 });
+  assert.deepEqual(L.severityCounts('1 критичное, 2 мажорных'), { critical: 1, major: 2 });
+  assert.deepEqual(L.severityCounts('0 critical / 0 major / 3 minor. Вердикт: можно мержить'), { critical: 0, major: 0 });
+  assert.deepEqual(L.severityCounts(''), { critical: 0, major: 0 });
+});
+
+test('approvalBlockers: мажорный баг без открытого треда — апрув не предлагаем', () => {
+  const clean = [thread(note('anna', 'mr-review Summary (head x): 0 critical / 0 major / 1 minor', { resolvable: false }))];
+  assert.deepEqual(L.approvalBlockers({ discussions: clean, me: 'anna', report: 'Опубликовано 1 minor. Вердикт: approve' }).reasons, []);
+  // замечание ушло нерезолвабельной заметкой — открытых тредов нет, но Summary говорит про major
+  const nonResolvable = [
+    thread(note('anna', 'mr-review [major] NRE on empty list', { resolvable: false })),
+    thread(note('anna', 'mr-review Summary (head x): 0 critical / 1 major', { resolvable: false })),
+  ];
+  const b = L.approvalBlockers({ discussions: nonResolvable, me: 'anna' });
+  assert.equal(b.open.length, 0);
+  assert.deepEqual(b.reasons, ['в Summary ревью: 1 major']);
+  // Summary нет (не опубликовался), про major говорит только отчёт агента
+  assert.deepEqual(L.approvalBlockers({ discussions: [], me: 'anna', report: 'Найдено: 1 critical, 0 major' }).reasons, ['в отчёте ревью: 1 critical']);
+  // вердикт «нужны изменения»
+  assert.deepEqual(L.approvalBlockers({ discussions: [], me: 'anna', report: 'Verdict: Request changes' }).reasons, ['вердикт ревью — нужны изменения']);
+  // открытый major коллеги
+  const other = [thread(note('oleg', 'mr-review [major] race', { resolvable: true, resolved: false }))];
+  assert.deepEqual(L.approvalBlockers({ discussions: other, me: 'anna' }).reasons, ['нерешённых critical/major от других ревьюеров: 1']);
+  // мой открытый тред
+  const mine = [thread(note('anna', 'mr-review [minor] typo', { resolvable: true, resolved: false }))];
+  assert.deepEqual(L.approvalBlockers({ discussions: mine, me: 'anna' }).reasons, ['моих открытых замечаний: 1']);
+  // берём последний Summary: прошлый раунд с major, новый — чистый
+  const rounds = [
+    thread(note('anna', 'mr-review Summary (head a): 1 major', { resolvable: false, at: '2026-12-10T10:00:00Z' })),
+    thread(note('anna', 'mr-review Summary (round 2, head b): 0 critical / 0 major', { resolvable: false, at: '2026-12-11T10:00:00Z' })),
+  ];
+  assert.deepEqual(L.approvalBlockers({ discussions: rounds, me: 'anna' }).reasons, []);
+});
+
 test('parseUsage: ответ /usage', () => {
   const t = 'You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 37% used · resets Dec 14, 3:30pm (Europe/Kyiv)\nCurrent week (all models): 8% used · resets Dec 19, 2pm (Europe/Kyiv)\nCurrent week (Fable): 0% used · resets Dec 19, 2pm (Europe/Kyiv)\n\nWhat\'s contributing to your limits usage?\nLast 24h · 521 requests';
   const u = L.parseUsage(t);

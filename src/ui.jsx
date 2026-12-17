@@ -323,8 +323,11 @@ export function PlanAsk({ run }) {
 
 export function ApprovalAsks({ run, compact = false }) {
   const asks = pendingAsks(run);
+  // апрув не предложен (critical/major в ревью) и «Нет» на апрув — в чате, чтобы было видно, почему и что дальше
+  const blocked = compact ? [] : (run?.approvalAsks || []).filter((a) => a.state === 'blocked');
+  const declined = compact ? [] : (run?.approvalAsks || []).filter((a) => a.state === 'declined');
   const [busy, setBusy] = React.useState('');
-  if (!asks.length) return null;
+  if (!asks.length && !blocked.length && !declined.length) return null;
   async function answer(ref, yes) {
     setBusy(ref);
     try { await api.devApprove(run.id, ref, yes); } catch (e) { alert(e.message); } finally { setBusy(''); }
@@ -337,7 +340,30 @@ export function ApprovalAsks({ run, compact = false }) {
       </span>
     ));
   }
+  const link = (a) => <a href="#" onClick={(e) => { e.preventDefault(); open(a.url); }}>{a.ref}</a>;
   return (
+    <>
+      {blocked.length > 0 && (
+        <div className="msg claude">
+          <div className="who">Ревью закончено — апрув не предлагаю</div>
+          <div className="bubble ask">
+            {blocked.map((a) => (
+              <div key={a.ref} className="q">✕ {link(a)}: {(a.reasons || []).join('; ')}</div>
+            ))}
+            <div className="xs muted" style={{ marginTop: 6 }}>Обсудить замечания или попросить Claude что-то дописать в MR можно сообщением ниже — оно продолжит сессию ревью.</div>
+          </div>
+        </div>
+      )}
+      {declined.length > 0 && (
+        <div className="msg claude">
+          <div className="who">Апрув не поставлен</div>
+          <div className="bubble">
+            {declined.map((a) => <div key={a.ref} className="small">{link(a)} — без апрува.</div>)}
+            <div className="xs muted" style={{ marginTop: 4 }}>Напиши ниже, что не так (например, «оставь замечание про …»), — сообщение продолжит сессию ревью{run?.chatRef ? ` ${run.chatRef}` : ''}.</div>
+          </div>
+        </div>
+      )}
+      {asks.length > 0 && (
     <div className="msg claude">
       <div className="who">Ревью закончено</div>
       <div className="bubble ask approve">
@@ -352,6 +378,8 @@ export function ApprovalAsks({ run, compact = false }) {
         ))}
       </div>
     </div>
+      )}
+    </>
   );
 }
 

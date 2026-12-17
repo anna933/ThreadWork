@@ -743,6 +743,58 @@ function myOpenThreads(discussions, me) {
   return out;
 }
 
+// critical/major — серьёзность, при которой апрув не предлагаем
+const SEV_WORD = '(critical|major|критич\\w*|мажор\\w*)';
+const sevKey = (w) => (/^(critical|критич)/i.test(w) ? 'critical' : 'major');
+
+/**
+ * Сколько critical/major названо в тексте отчёта ревью или Summary: «1 critical / 2 major», «major: 1», «**major** — 2»,
+ * «[major]». По каждой серьёзности — наибольшее найденное число (одно и то же могут назвать дважды).
+ */
+function severityCounts(text) {
+  const s = String(text || '');
+  const out = { critical: 0, major: 0 };
+  const bump = (w, n) => { const k = sevKey(w); if (n > out[k]) out[k] = n; };
+  for (const m of s.matchAll(new RegExp(`(\\d+)\\s*(?:[x×]\\s*)?[*_\`\\[]*\\s*${SEV_WORD}`, 'gi'))) bump(m[2], Number(m[1]));
+  for (const m of s.matchAll(new RegExp(`${SEV_WORD}[*_\`\\]]*\\s*(?:[:=—–-]\\s*)?(\\d+)\\b`, 'gi'))) bump(m[1], Number(m[2]));
+  // тег без числа: «опубликовано замечание [major] …» — хотя бы одно
+  const tags = { critical: 0, major: 0 };
+  for (const m of s.matchAll(new RegExp(`\\[${SEV_WORD}\\]`, 'gi'))) tags[sevKey(m[1])]++;
+  for (const k of Object.keys(out)) if (tags[k] > out[k]) out[k] = tags[k];
+  return out;
+}
+
+const NEGATIVE_VERDICT = /request(?:ed)?\s+changes|changes\s+requested|not\s+ready\s+(?:to|for)\s+merge|do\s+not\s+merge|needs?\s+(?:work|changes)|требует\s+доработ|не\s+готов\w*\s+к\s+(?:мерж|слиян)|нельзя\s+мерж/i;
+
+/**
+ * Можно ли предлагать апрув после ревью. discussions — треды MR из GitLab, me — мой логин, report — итоговый текст агента.
+ * → { open: мои нерешённые треды, reasons: [почему апрув не предлагаем] }. Пустой reasons — можно спросить про апрув.
+ * Смотрим не только на мои открытые треды: замечание могло уйти нерезолвабельной заметкой или не опубликоваться,
+ * тогда о нём говорят только Summary и отчёт агента.
+ */
+function approvalBlockers({ discussions = [], me, report = '' }) {
+  const reasons = [];
+  const open = myOpenThreads(discussions, me);
+  if (open.length) reasons.push(`моих открытых замечаний: ${open.length}`);
+  // нерешённые critical/major других ревьюеров (/mr-review коллег) — тоже не повод апрувить
+  const others = (discussions || []).filter((d) => {
+    const n = userNotes(d);
+    const f = n[0];
+    return f && f.author?.username !== me && f.resolvable && !f.resolved && ['critical', 'major'].includes(findingSeverity(f.body));
+  });
+  if (others.length) reasons.push(`нерешённых critical/major от других ревьюеров: ${others.length}`);
+  const fmt = (c) => [c.critical && `${c.critical} critical`, c.major && `${c.major} major`].filter(Boolean).join(', ');
+  const summary = (discussions || []).flatMap((d) => d.notes || [])
+    .filter((n) => !n.system && n.author?.username === me && /^mr-review\s+summary/i.test(String(n.body || '').trim()))
+    .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))).pop();
+  const sc = severityCounts(summary?.body);
+  if (sc.critical || sc.major) reasons.push(`в Summary ревью: ${fmt(sc)}`);
+  const rc = severityCounts(report);
+  if ((rc.critical || rc.major) && !(sc.critical || sc.major)) reasons.push(`в отчёте ревью: ${fmt(rc)}`);
+  if (NEGATIVE_VERDICT.test(String(summary?.body || '')) || NEGATIVE_VERDICT.test(String(report || ''))) reasons.push('вердикт ревью — нужны изменения');
+  return { open, reasons };
+}
+
 /**
  * Вопросы агента к человеку из итогового текста: строки «QUESTION: …» (так просим отвечать в промптах).
  */
@@ -1188,7 +1240,7 @@ module.exports = {
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
-  zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
+  zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };

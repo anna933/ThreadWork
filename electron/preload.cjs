@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('api', {
   devReview: call('dev:review'),
   devFixReview: call('dev:fixReview'),
   devApprove: call('dev:approve'),
+  devReviewSession: call('dev:reviewSession'),
   devDecideFindings: call('dev:decideFindings'),
   devContinue: call('dev:continue'),
   devStop: call('dev:stop'),
