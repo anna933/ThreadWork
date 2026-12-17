@@ -58,6 +58,9 @@ function ReviewQueue({ state, level, go, runsByKey, model }) {
   return (
     <>
       {state.error && <div className="err">{state.error}</div>}
+      {!!state.data.failed?.length && (
+        <div className="err">Не удалось загрузить MR: {state.data.failed.map((f) => `${f.key} (${f.error})`).join(', ')}. Попробую при следующем обновлении.</div>
+      )}
       <div className="list">
         {!items.length && <div className="empty">Нет задач, где ты ревьюер текущего уровня</div>}
         {items.map((i) => {

@@ -127,7 +127,7 @@ async function loadReviews() {
   const { s } = ctx;
   const queue = await jira.myReviewQueue();
   const boardByKey = L.mapMrsToIssues(lastBoardMrs);
-  const items = await gitlab.mapLimit(queue, 4, async (it) => {
+  const results = await gitlab.mapLimit(queue, 4, async (it) => {
     let all = boardByKey[it.key] || [];
     let list = all.filter((m) => m.state === 'opened');
     if (!list.length) { all = await gitlab.mrsForKey(it.key); list = all.filter((m) => m.state === 'opened'); }
@@ -141,7 +141,8 @@ async function loadReviews() {
       mrs: list.map((m, i) => mrView(m, det[i], ctx)),
     };
   });
-  items.splice(0, items.length, ...items.filter(Boolean));
+  // Сбой GitLab по одной задаче не должен ронять всю очередь — она уходит в failed
+  const { items, failed } = L.splitQueueResults(queue, results);
   const keys = new Set(queue.map((q) => q.key));
   const reviewerMrs = await gitlab.reviewerMrs().catch(() => []);
   const extra = (reviewerMrs || []).filter((m) => !L.extractKeys(m.title, m.source_branch).some((k) => keys.has(k)))
@@ -155,7 +156,7 @@ async function loadReviews() {
   const seen = new Set(store.getState('seenReviews', []));
   const fresh = items.flatMap((i) => i.mrs.filter((m) => !seen.has(m.id)).map((m) => ({ ...m, key: i.key, summary: i.summary })));
   store.setState('seenReviews', [...new Set([...seen, ...items.flatMap((i) => i.mrs.map((m) => m.id))])].slice(-2000));
-  return { items, extra, fresh, loadedAt: Date.now() };
+  return { items, failed, extra, fresh, loadedAt: Date.now() };
 }
 
 function getLastBoard() { return lastBoard; }

@@ -1035,3 +1035,11 @@ test('permissionArgs: пусто — режим как в Claude Code, инач�
   assert.deepEqual(L.permissionArgs('auto'), ['--permission-mode', 'auto']);
   assert.deepEqual(L.permissionArgs('bypassPermissions'), ['--permission-mode', 'bypassPermissions']);
 });
+
+test('splitQueueResults: ошибка по одной задаче не ломает очередь', () => {
+  const queue = [{ key: 'NHQ-1' }, { key: 'NHQ-2' }, { key: 'NHQ-3' }];
+  const ok = { key: 'NHQ-1', mrs: [] };
+  const r = L.splitQueueResults(queue, [ok, { error: 'GitLab 502' }, null]);
+  assert.deepEqual(r.items, [ok]);
+  assert.deepEqual(r.failed, [{ key: 'NHQ-2', error: 'GitLab 502' }]);
+});

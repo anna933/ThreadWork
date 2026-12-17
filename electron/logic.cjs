@@ -1243,8 +1243,23 @@ function permissionArgs(mode) {
   return PERMISSION_MODES.includes(mode) ? ['--permission-mode', mode] : [];
 }
 
+/**
+ * Разобрать результаты mapLimit по очереди ревью: null — задачу пропускаем (ревьюить нечего),
+ * { error } — запрос в GitLab упал; такие задачи не ломают всю очередь, а уходят в failed.
+ */
+function splitQueueResults(queue, results) {
+  const items = [];
+  const failed = [];
+  results.forEach((r, n) => {
+    if (!r) return;
+    if (r.error || !Array.isArray(r.mrs)) failed.push({ key: queue[n]?.key, error: r.error || 'нет данных' });
+    else items.push(r);
+  });
+  return { items, failed };
+}
+
 module.exports = {
-  PERMISSION_MODES, permissionArgs,
+  PERMISSION_MODES, permissionArgs, splitQueueResults,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,
