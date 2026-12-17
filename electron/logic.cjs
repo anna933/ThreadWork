@@ -775,14 +775,14 @@ const NEGATIVE_VERDICT = /request(?:ed)?\s+changes|changes\s+requested|not\s+rea
 function approvalBlockers({ discussions = [], me, report = '' }) {
   const reasons = [];
   const open = myOpenThreads(discussions, me);
-  if (open.length) reasons.push(`моих открытых замечаний: ${open.length}`);
+  if (open.length) reasons.push(`в GitLab не закрыто моих тредов: ${open.length}`);
   // нерешённые critical/major других ревьюеров (/mr-review коллег) — тоже не повод апрувить
   const others = (discussions || []).filter((d) => {
     const n = userNotes(d);
     const f = n[0];
     return f && f.author?.username !== me && f.resolvable && !f.resolved && ['critical', 'major'].includes(findingSeverity(f.body));
   });
-  if (others.length) reasons.push(`нерешённых critical/major от других ревьюеров: ${others.length}`);
+  if (others.length) reasons.push(`не закрыто тредов critical/major от других ревьюеров: ${others.length}`);
   const fmt = (c) => [c.critical && `${c.critical} critical`, c.major && `${c.major} major`].filter(Boolean).join(', ');
   const summary = (discussions || []).flatMap((d) => d.notes || [])
     .filter((n) => !n.system && n.author?.username === me && /^mr-review\s+summary/i.test(String(n.body || '').trim()))

@@ -345,12 +345,12 @@ export function ApprovalAsks({ run, compact = false }) {
     <>
       {blocked.length > 0 && (
         <div className="msg claude">
-          <div className="who">Ревью закончено — апрув не предлагаю</div>
+          <div className="who">Ревью закончено, замечания опубликованы — апрув пока не предлагаю</div>
           <div className="bubble ask">
             {blocked.map((a) => (
-              <div key={a.ref} className="q">✕ {link(a)}: {(a.reasons || []).join('; ')}</div>
+              <div key={a.ref} className="q">• {link(a)}: {(a.reasons || []).join('; ')}</div>
             ))}
-            <div className="xs muted" style={{ marginTop: 6 }}>Обсудить замечания или попросить Claude что-то дописать в MR можно сообщением ниже — оно продолжит сессию ревью.</div>
+            <div className="xs muted" style={{ marginTop: 6 }}>Публиковать ничего не нужно — замечания уже в GitLab и ждут автора. Когда он исправит, запусти «Повторное ревью»: исправленные треды закроются, и, если открытых не останется, приложение спросит про апрув. Тред, который не считаешь блокером, можно закрыть в GitLab или попросить Claude сообщением ниже — оно продолжит сессию ревью.</div>
           </div>
         </div>
       )}

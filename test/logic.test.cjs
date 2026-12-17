@@ -288,10 +288,10 @@ test('approvalBlockers: мажорный баг без открытого тре
   assert.deepEqual(L.approvalBlockers({ discussions: [], me: 'anna', report: 'Verdict: Request changes' }).reasons, ['вердикт ревью — нужны изменения']);
   // открытый major коллеги
   const other = [thread(note('oleg', 'mr-review [major] race', { resolvable: true, resolved: false }))];
-  assert.deepEqual(L.approvalBlockers({ discussions: other, me: 'anna' }).reasons, ['нерешённых critical/major от других ревьюеров: 1']);
+  assert.deepEqual(L.approvalBlockers({ discussions: other, me: 'anna' }).reasons, ['не закрыто тредов critical/major от других ревьюеров: 1']);
   // мой открытый тред
   const mine = [thread(note('anna', 'mr-review [minor] typo', { resolvable: true, resolved: false }))];
-  assert.deepEqual(L.approvalBlockers({ discussions: mine, me: 'anna' }).reasons, ['моих открытых замечаний: 1']);
+  assert.deepEqual(L.approvalBlockers({ discussions: mine, me: 'anna' }).reasons, ['в GitLab не закрыто моих тредов: 1']);
   // берём последний Summary: прошлый раунд с major, новый — чистый
   const rounds = [
     thread(note('anna', 'mr-review Summary (head a): 1 major', { resolvable: false, at: '2026-12-10T10:00:00Z' })),
