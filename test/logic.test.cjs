@@ -775,6 +775,41 @@ test('minutesUp: время к списанию округляется ввер�
   assert.equal(minutesUp(14 * 60000 + 20000), 15);
 });
 
+test('planDayFill: добивка до нормы в пределах оценки, чужие и без оценки — мимо', async () => {
+  const { planDayFill, overEstimateMin } = await import('../src/timemath.mjs');
+  const h = 3600;
+  const tasks = {
+    'NHQ-1': { est: 10 * h, spent: 2 * h, mine: true },
+    'NHQ-2': { est: 3 * h, spent: 2 * h, mine: true }, // запас 60 мин
+    'NHQ-3': { est: 5 * h, spent: 0, mine: false },
+    'NHQ-4': { est: 0, spent: h, mine: true },
+  };
+  // 8 ч: в Tempo 60 мин (NHQ-3 ревью), Claude 60 + 60 + 30 → не хватает 270
+  const p = planDayFill({ normMin: 480, loggedMin: { 'NHQ-3': 60 }, rowsMin: { 'NHQ-1': 60, 'NHQ-2': 60, 'NHQ-4': 30 }, pendingMin: { 'NHQ-1': 60, 'NHQ-2': 30 }, tasks });
+  assert.equal(p.need, 270);
+  // NHQ-2: запас 60 - 30 несписанных = 30, упирается; остальное — NHQ-1
+  assert.deepEqual(p.fill.map((f) => [f.key, f.minutes]), [['NHQ-1', 240], ['NHQ-2', 30]]);
+  assert.equal(p.short, 0);
+  assert.deepEqual(p.skipped.map((s) => s.reason).sort(), ['нет оценки', 'чужая']);
+  // запаса не хватает: остаток виден, без служебной задачи не распределяется
+  const q = planDayFill({ normMin: 480, rowsMin: { 'NHQ-2': 60 }, tasks });
+  assert.deepEqual(q.fill.map((f) => [f.key, f.minutes]), [['NHQ-2', 60]]);
+  assert.equal(q.short, 360);
+  const r = planDayFill({ normMin: 480, rowsMin: { 'NHQ-2': 60 }, tasks, serviceKey: 'NHQ-9' });
+  assert.deepEqual(r.fill.map((f) => [f.key, f.minutes, !!f.service]), [['NHQ-2', 60, false], ['NHQ-9', 360, true]]);
+  assert.equal(r.short, 0);
+  // перебор: ничего не добивается
+  const o = planDayFill({ normMin: 480, loggedMin: { 'NHQ-1': 500 }, tasks });
+  assert.equal(o.over, 20); assert.deepEqual(o.fill, []);
+  // округление: сумма ровно до нормы
+  const e = planDayFill({ normMin: 480, rowsMin: { 'NHQ-1': 1, 'NHQ-5': 1, 'NHQ-6': 1 }, tasks: { 'NHQ-1': tasks['NHQ-1'], 'NHQ-5': tasks['NHQ-1'], 'NHQ-6': tasks['NHQ-1'] } });
+  assert.equal(e.fill.reduce((n, f) => n + f.minutes, 0), 477);
+  // за оценкой с учётом несписанного
+  assert.equal(overEstimateMin(tasks['NHQ-2'], 90), 30);
+  assert.equal(overEstimateMin(tasks['NHQ-2'], 60), 0);
+  assert.equal(overEstimateMin(tasks['NHQ-4'], 999), 0);
+});
+
 test('pushOrder: сабмодуль пушится раньше родителя, остальной порядок прежний', () => {
   const hq = { name: 'hq', gitlab: 'hq/hq' };
   const tests = { name: 'hq.tests', gitlab: 'hq/hq.tests' };

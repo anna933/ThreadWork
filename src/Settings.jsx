@@ -107,6 +107,10 @@ export default function Settings({ initial, onSaved, onUi }) {
               {' '}<span className="small">{checks.tempo}</span>
             </span>
             <span>Адрес API</span><input value={s.tempo?.baseUrl || ''} placeholder="https://api.tempo.io/4" onChange={(e) => set('tempo.baseUrl', e.target.value)} />
+            <span>Норма дня, ч</span>
+            <span><input type="number" min="1" max="24" step="0.5" style={{ width: 70 }} value={s.tempo?.dayHours ?? 8} onChange={(e) => set('tempo.dayHours', Number(e.target.value) || 8)} /> <span className="xs muted">если график Tempo недоступен; обычно норма берётся из графика (выходные, отпуск, сокращённые дни)</span></span>
+            <span>Служебная задача</span>
+            <span><input style={{ width: 110 }} value={s.tempo?.fillKey || ''} placeholder="NHQ-1234" onChange={(e) => set('tempo.fillKey', e.target.value.trim().toUpperCase())} /> <span className="xs muted">куда при добивке дня до нормы относить остаток, который не влез в оценки задач; пусто — остаток не распределяется</span></span>
             <span />
             <span className="xs muted">Время работы Claude копится на вкладке «Время» по задачам и видам работы (Claude AI Research / Code review / Development / Testing). В Tempo оно уходит только по кнопке, с твоего аккаунта.</span>
           </div>

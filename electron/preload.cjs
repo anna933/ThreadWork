@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   timeOwners: call('time:owners'),
   timeLog: call('time:log'),
   timeRemove: call('time:remove'),
+  timeDay: call('time:day'),
   onTime: on('time'),
   boards: call('jira:boards'),
   refresh: call('refresh'),

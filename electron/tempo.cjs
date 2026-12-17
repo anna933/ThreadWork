@@ -43,11 +43,37 @@ async function check() {
   return `атрибут «${m.name || m.key}»: найдено ${4 - m.missing.length} из 4${m.missing.length ? ` (нет: ${m.missing.join(', ')})` : ''}`;
 }
 
+/** Норма дня по графику Tempo (секунды) и тип дня; null — графика нет. */
+async function daySchedule(accountId, date) {
+  const q = new URLSearchParams({ from: date, to: date });
+  const r = await request(`/user-schedule/${encodeURIComponent(accountId)}?${q}`);
+  const list = r?.results || [];
+  const d = list.find((x) => x.date === date) || list[0];
+  return d ? { seconds: Number(d.requiredSeconds) || 0, type: d.type || '' } : null;
+}
+
+/** Мои записи Tempo за день (любые, не только Claude): [{ issueId, seconds }]. */
+async function myWorklogs(accountId, date) {
+  const q = new URLSearchParams({ from: date, to: date, limit: '1000' });
+  const r = await request(`/worklogs/user/${encodeURIComponent(accountId)}?${q}`);
+  return (r?.results || []).map((w) => ({ issueId: String(w.issue?.id || ''), seconds: Number(w.timeSpentSeconds) || 0 })).filter((w) => w.issueId);
+}
+
 /**
- * Списать время в Tempo. activity — research | review | development | testing.
+ * Списать время в Tempo. activity — research | review | development | testing | fill (добивка до нормы, без атрибута).
  * Если за эту дату в задаче уже есть своя запись с тем же видом работы — время дописывается в неё (merged: true).
  */
 async function addWorklog({ issueId, accountId, seconds, date, startTime, description, activity }) {
+  // добивка дня до нормы — обычная запись без атрибута «Claude AI …»: это не время Claude
+  if (activity === 'fill') {
+    return request('/worklogs', {
+      method: 'POST',
+      body: {
+        issueId: Number(issueId), authorAccountId: accountId, timeSpentSeconds: Math.round(seconds),
+        startDate: date, startTime: startTime || '09:00:00', description: description || '',
+      },
+    });
+  }
   const m = await claudeAttribute();
   const value = m.values[activity];
   if (!value) throw new Error(`В атрибуте Tempo «${m.name || m.key}» нет значения для «${activity}»`);
@@ -69,4 +95,4 @@ async function addWorklog({ issueId, accountId, seconds, date, startTime, descri
   });
 }
 
-module.exports = { check, reset, claudeAttribute, addWorklog };
+module.exports = { check, reset, claudeAttribute, addWorklog, daySchedule, myWorklogs };

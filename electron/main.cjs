@@ -206,9 +206,40 @@ function registerIpc() {
     const out = {};
     for (const i of issues) {
       const a = i.fields?.assignee;
-      out[i.key] = { mine: !!a && a.accountId === me.accountId, assignee: a?.displayName || '', summary: i.fields?.summary || '' };
+      const tt = i.fields?.timetracking || {};
+      out[i.key] = { mine: !!a && a.accountId === me.accountId, assignee: a?.displayName || '', summary: i.fields?.summary || '', est: tt.originalEstimateSeconds || 0, spent: tt.timeSpentSeconds || 0 };
     }
     return out;
+  });
+  // день до нормы: норма по графику Tempo, мои записи Tempo за день и оценка задач дня (расчёт добивки — planDayFill в интерфейсе)
+  handle('time:day', async (date, keys) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) throw new Error('дата должна быть в формате ГГГГ-ММ-ДД');
+    const me = await jira.myself();
+    const fallback = Math.round((Number(store.getSettings().tempo?.dayHours) || 8) * 3600);
+    const [sched, logs] = await Promise.all([
+      tempo.daySchedule(me.accountId, date).catch(() => null),
+      tempo.myWorklogs(me.accountId, date),
+    ]);
+    const ids = [...new Set(logs.map((w) => w.issueId).filter((x) => /^\d+$/.test(x)))];
+    const ks = [...new Set((keys || []).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k)))];
+    const service = String(store.getSettings().tempo?.fillKey || '').trim().toUpperCase();
+    if (/^[A-Z][A-Z0-9]+-\d+$/.test(service) && !ks.includes(service)) ks.push(service);
+    const parts = [ids.length && `id in (${ids.join(',')})`, ks.length && `key in (${ks.join(',')})`].filter(Boolean);
+    const issues = !parts.length ? [] : await jira.searchJql(parts.join(' OR '), 300).catch(() => Promise.all([
+      ...ids.map((x) => jira.searchJql(`id = ${x}`, 1).catch(() => [])),
+      ...ks.map((k) => jira.searchJql(`key = ${k}`, 1).catch(() => [])),
+    ]).then((x) => x.flat()));
+    const tasks = {};
+    const keyOf = {};
+    for (const i of issues) {
+      keyOf[String(i.id)] = i.key;
+      const tt = i.fields?.timetracking || {};
+      tasks[i.key] = { mine: i.fields?.assignee?.accountId === me.accountId, summary: i.fields?.summary || '', est: tt.originalEstimateSeconds || 0, spent: tt.timeSpentSeconds || 0 };
+    }
+    const loggedMin = {};
+    for (const w of logs) { const k = keyOf[w.issueId] || `#${w.issueId}`; loggedMin[k] = (loggedMin[k] || 0) + w.seconds / 60; }
+    for (const k of Object.keys(loggedMin)) loggedMin[k] = Math.round(loggedMin[k]);
+    return { date, normMin: Math.round((sched ? sched.seconds : fallback) / 60), normSource: sched ? 'tempo' : 'settings', dayType: sched?.type || '', loggedMin, tasks, serviceKey: /^[A-Z][A-Z0-9]+-\d+$/.test(service) ? service : '' };
   });
   handle('time:remove', (ids) => { timelog.remove(ids || []); return timelog.list(); });
   handle('time:log', async (items) => {

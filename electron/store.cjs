@@ -10,7 +10,8 @@ const DEFAULTS = {
   },
   gitlab: { host: 'git.netevia.dev', group: 'hq', bots: ['GitLabDuo'] },
   // Tempo: списание времени Claude с атрибутом «Claude AI …»; токен — в secrets (safeStorage)
-  tempo: { baseUrl: 'https://api.tempo.io/4' },
+  // dayHours — норма дня, если график Tempo не отдался; fillKey — служебная задача для остатка добивки, который не влез в оценки
+  tempo: { baseUrl: 'https://api.tempo.io/4', dayHours: 8, fillKey: '' },
   // Где искать клоны репозиториев для ревью MR, которых нет в настройках проектов
   // worktreesDir — папка для worktree ревью; пусто — внутри клона (.claude/worktrees), как велит /mr-review
   review: { reposDir: '', worktreesDir: '' },

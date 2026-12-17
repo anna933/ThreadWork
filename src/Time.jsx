@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, Chip } from './ui.jsx';
-import { minutesUp } from './timemath.mjs';
+import { minutesUp, planDayFill, overEstimateMin } from './timemath.mjs';
 
 const KINDS = [
   ['research', 'Claude AI Research'],
@@ -8,7 +8,7 @@ const KINDS = [
   ['development', 'Claude AI Development'],
   ['testing', 'Claude AI Testing'],
 ];
-const label = (k) => KINDS.find(([v]) => v === k)?.[1] || k;
+const label = (k) => (k === 'fill' ? 'Добивка до нормы' : KINDS.find(([v]) => v === k)?.[1] || k);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60 ? `${m % 60} мин` : ''}`.trim() : `${m} мин`);
 
@@ -119,6 +119,103 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
   );
 }
 
+/**
+ * День до нормы: норма по графику Tempo, что уже в Tempo за день, время Claude этого дня (отмеченное)
+ * и добивка недостающего обычными записями (без атрибута Claude) на мои задачи дня — в пределах их оценки.
+ */
+function DayFill({ pending, row, pendingMin, send, busy, go }) {
+  const dates = [...new Set([today(), ...pending.map((p) => p.date)])].sort().reverse();
+  const [date, setDate] = useState(dates.includes(today()) ? today() : dates[0]);
+  const [info, setInfo] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState('');
+  const [edits, setEdits] = useState({}); // key → { on, minutes }
+
+  const dayRows = pending.filter((p) => p.date === date);
+  const rowsMin = {};
+  for (const p of dayRows) if (row(p).on) rowsMin[p.key] = (rowsMin[p.key] || 0) + (Number(row(p).minutes) || 0);
+  const keys = [...new Set(dayRows.map((p) => p.key))].join(',');
+
+  async function load() {
+    setLoading(true); setErr('');
+    try { setInfo(await api.timeDay(date, keys ? keys.split(',') : [])); setEdits({}); }
+    catch (e) { setErr(e.message); setInfo(null); } finally { setLoading(false); }
+  }
+  useEffect(() => { setInfo(null); setEdits({}); setErr(''); }, [date]);
+
+  const plan = info && planDayFill({ normMin: info.normMin, loggedMin: info.loggedMin, rowsMin, pendingMin, tasks: info.tasks, serviceKey: info.serviceKey });
+  const fillRow = (f) => ({ on: edits[f.key]?.on ?? true, minutes: edits[f.key]?.minutes ?? String(f.minutes) });
+  const fills = plan ? plan.fill.filter((f) => fillRow(f).on && Number(fillRow(f).minutes) >= 1) : [];
+  const fillMin = fills.reduce((n, f) => n + Number(fillRow(f).minutes), 0);
+  const claudeChosen = dayRows.filter((p) => row(p).on);
+  const claudeMin = claudeChosen.reduce((n, p) => n + (Number(row(p).minutes) || 0), 0);
+
+  async function logDay() {
+    const items = [
+      ...claudeChosen.map((p) => { const v = row(p); return { pendingId: p.id, pendingMs: p.ms, key: p.key, date: p.date, activity: p.activity, minutes: Number(v.minutes), description: v.description }; }),
+      ...fills.map((f) => ({ key: f.key, date, activity: 'fill', minutes: Number(fillRow(f).minutes), description: f.service ? 'Служебное время (ThreadWork)' : 'Работа по задаче (ThreadWork)' })),
+    ];
+    const r = await send(items);
+    if (r) await load();
+  }
+
+  return (
+    <div className="dayfill">
+      <h4 style={{ margin: '0 0 6px' }}>День до нормы</h4>
+      <div className="manualrow small">
+        <select value={date} onChange={(e) => setDate(e.target.value)}>
+          {dates.map((d) => <option key={d} value={d}>{d}{d === today() ? ' (сегодня)' : ''}</option>)}
+        </select>
+        <button className="small" disabled={loading} onClick={load}>{loading ? 'Считаю…' : info ? 'Пересчитать' : 'Рассчитать'}</button>
+        <span className="xs muted">недостающее до нормы — обычными записями (без «Claude AI …») на мои задачи этого дня, не больше оставшейся оценки</span>
+      </div>
+      {err && <div className="err">{err}</div>}
+      {plan && (
+        <>
+          <div className="small" style={{ marginTop: 8 }}>
+            {info.normMin === 0
+              ? <span className="muted">По графику Tempo это нерабочий день{info.dayType ? ` (${info.dayType})` : ''} — добивать нечего.</span>
+              : <>
+                Норма <b>{fmtMin(info.normMin)}</b> <span className="muted">({info.normSource === 'tempo' ? 'график Tempo' : 'из настроек — график Tempo недоступен'})</span>
+                {' · '}уже в Tempo {fmtMin(plan.logged)}
+                {' · '}Claude к списанию {fmtMin(plan.claude)}
+                {' · '}{plan.over > 0 ? <span className="warn">сверх нормы на {fmtMin(plan.over)}</span> : plan.need > 0 ? <b>не хватает {fmtMin(plan.need)}</b> : <span className="ok">ровно норма</span>}
+              </>}
+          </div>
+          {plan.fill.length > 0 && (
+            <table className="timetable">
+              <thead><tr><th /><th>Задача</th><th>Добивка, мин</th><th>Запас оценки</th></tr></thead>
+              <tbody>
+                {plan.fill.map((f) => {
+                  const v = fillRow(f);
+                  return (
+                    <tr key={f.key} className={v.on ? '' : 'off'}>
+                      <td><input type="checkbox" checked={v.on} onChange={(e) => setEdits((x) => ({ ...x, [f.key]: { ...v, on: e.target.checked } }))} /></td>
+                      <td><Chip tone="acc" onClick={() => go('board', { key: f.key })}>{f.key}</Chip>{f.service && <span className="xs muted"> служебная</span>}{info.tasks[f.key]?.summary && <div className="xs muted">{info.tasks[f.key].summary}</div>}</td>
+                      <td>
+                        <input type="number" min="0" style={{ width: 70 }} value={v.minutes} onChange={(e) => setEdits((x) => ({ ...x, [f.key]: { ...v, minutes: e.target.value } }))} />
+                        {f.room != null && Number(v.minutes) > f.room && <div className="xs bad">больше запаса оценки</div>}
+                      </td>
+                      <td className="small">{f.room == null ? <span className="muted">без проверки оценки</span> : <>{fmtMin(f.room)} → останется {fmtMin(Math.max(0, f.room - (Number(v.minutes) || 0)))}</>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          {plan.short > 0 && <div className="small warn" style={{ marginTop: 6 }}>Не хватает ещё {fmtMin(plan.short)} — у задач дня кончилась оценка. Укажи служебную задачу в Настройках → Tempo, чтобы относить остаток туда, или оставь день неполным.</div>}
+          {plan.skipped.length > 0 && <div className="xs muted" style={{ marginTop: 4 }}>Не добиваются: {plan.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}</div>}
+          {(claudeChosen.length > 0 || fills.length > 0) && (
+            <button className="primary" style={{ marginTop: 10 }} disabled={busy || loading} onClick={logDay}>
+              {busy ? 'Списываю…' : `Списать день в Tempo: Claude ${fmtMin(claudeMin)} + добивка ${fmtMin(fillMin)}`}
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Моя задача (я исполнитель в Jira) или чужая — чтобы было видно, куда списываю время. */
 function OwnerTag({ o }) {
   if (!o) return null;
@@ -170,6 +267,9 @@ export default function Time({ go }) {
   const edit = (id, patch) => setEdits((x) => ({ ...x, [id]: { ...x[id], ...patch } }));
   const chosen = data.pending.filter((p) => row(p).on);
   const totalMin = chosen.reduce((n, p) => n + (Number(row(p).minutes) || 0), 0);
+  // всё несписанное по задаче (с правками) — съест её оценку
+  const pendingMin = {};
+  for (const p of data.pending) pendingMin[p.key] = (pendingMin[p.key] || 0) + (Number(row(p).minutes) || 0);
 
   async function send(items) {
     setBusy(true); setMsg(null);
@@ -226,6 +326,7 @@ export default function Time({ go }) {
                     <td>
                       <input type="number" min="1" style={{ width: 70 }} value={v.minutes} onChange={(e) => edit(p.id, { minutes: e.target.value })} />
                       {String(v.auto) !== String(v.minutes) && <div className="xs muted">по факту {v.auto} мин</div>}
+                      {overEstimateMin(owners[p.key], pendingMin[p.key]) > 0 && <div className="xs bad" title="Оценка задачи меньше, чем уже списано в Jira плюс несписанное здесь. Время Claude фактическое — уменьши вручную, если нужно.">задача за оценкой: +{fmtMin(overEstimateMin(owners[p.key], pendingMin[p.key]))}</div>}
                     </td>
                     <td><input style={{ width: '100%' }} value={v.description} onChange={(e) => edit(p.id, { description: e.target.value })} /></td>
                     <td><button className="small" title="Убрать без списания" onClick={() => drop(p)}>✕</button></td>
@@ -242,6 +343,8 @@ export default function Time({ go }) {
             </button>
           </div>
         )}
+
+        <DayFill pending={data.pending} row={row} pendingMin={pendingMin} send={send} busy={busy} go={go} />
 
         <h4 style={{ marginTop: 28 }}>Добавить вручную</h4>
         <div className="manualrow">
