@@ -234,6 +234,8 @@ export default function Settings({ initial, onSaved, onUi }) {
             <span>Режим разрешений</span>
             <span>
               <select value={s.dev.permissionMode} onChange={(e) => set('dev.permissionMode', e.target.value)}>
+                <option value="">как в Claude Code — режим и разрешения из ~/.claude/settings.json</option>
+                <option value="auto">auto — Claude сам решает, что безопасно</option>
                 <option value="acceptEdits">acceptEdits — правки файлов + разрешённые команды</option>
                 <option value="bypassPermissions">bypassPermissions — без ограничений</option>
               </select>

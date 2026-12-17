@@ -41,7 +41,8 @@ const DEFAULTS = {
     conflictModel: 'sonnet', // разрешение конфликтов — отдельная короткая сессия на модели подешевле
     conflictEffort: 'medium',
     summaryModel: 'haiku',
-    permissionMode: 'acceptEdits',
+    permissionMode: '', // пусто — режим разрешений как в Claude Code (~/.claude/settings.json)
+    permissionModeV: 2,
     allowedTools: 'Bash(git:*) Bash(glab:*) Bash(dotnet:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(yarn:*) Bash(pnpm:*)',
     extraInstructions: '',
   },
@@ -74,7 +75,13 @@ function merge(def, val) {
 }
 
 function getSettings() {
-  const s = merge(DEFAULTS, readJson('settings.json', {}));
+  const saved = readJson('settings.json', {});
+  const s = merge(DEFAULTS, saved);
+  // до v2 по умолчанию сохранялся acceptEdits — переводим на «как в Claude Code» (полное равенство разрешений с Claude)
+  if (saved.dev?.permissionModeV !== 2) {
+    if (s.dev.permissionMode === 'acceptEdits') s.dev.permissionMode = '';
+    s.dev.permissionModeV = 2;
+  }
   delete s.slack; // интеграция со Slack убрана; старый ключ в settings.json игнорируется
   if (!s.dev.worktreesDir) s.dev.worktreesDir = require('./logic.cjs').defaultWorktreesDir({ home: app.getPath('home'), hasD: process.platform === 'win32' && fs.existsSync('D:\\') });
   if (!s.review.reposDir) {

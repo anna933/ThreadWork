@@ -39,7 +39,7 @@ const COMPONENTS_RULE = '«No deploy» — только если изменен�
 
 /**
  * Компоненты Jira: агент называет их строкой «COMPONENTS: …» в отчёте, а в задачу их ставит ThreadWork
- * (агентам Jira только на чтение). components: [{ name, description }] — компоненты проекта.
+ * (так задача получает их один раз и в одном формате). components: [{ name, description }] — компоненты проекта.
  */
 function componentsSection(components) {
   if (!components?.length) return '';
@@ -300,7 +300,7 @@ function reviewWorktreeSection(wt) {
 /**
  * План задачи (кнопка «Составить план»): Definition of Ready → исследование → план, как /task-fetch и /task-next
  * вики, но без правок. Подходит и задачам без кода (документ, страница Confluence, анализ). План — между маркерами
- * TASK_PLAN_START/END; комментарием в Jira его публикует ThreadWork, агенту Jira только на чтение.
+ * TASK_PLAN_START/END; комментарием в Jira его публикует ThreadWork после подтверждения человека, а не сам агент.
  * repos: [{ name, path }] — локальные клоны проекта (только чтение); wiki: { dir } или null.
  */
 function planPrompt({ issue, repos = [], wiki, extra, start = '=== PLAN ===', end = '=== END PLAN ===' }) {

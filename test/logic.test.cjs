@@ -1027,3 +1027,11 @@ test('devBusy: идущая разработка блокирует новый �
   assert.match(L.devBusy([{ line: 'dev', status: 'queued' }]), /уже идёт \(dev\)/);
   assert.match(L.devBusy([{ line: 'hq', status: 'idle', needsAnswer: true }]), /ждёт ответа/);
 });
+
+test('permissionArgs: пусто — режим как в Claude Code, иначе --permission-mode', () => {
+  assert.deepEqual(L.permissionArgs(''), []);
+  assert.deepEqual(L.permissionArgs(undefined), []);
+  assert.deepEqual(L.permissionArgs('acceptEdits; rm -rf'), []);
+  assert.deepEqual(L.permissionArgs('auto'), ['--permission-mode', 'auto']);
+  assert.deepEqual(L.permissionArgs('bypassPermissions'), ['--permission-mode', 'bypassPermissions']);
+});

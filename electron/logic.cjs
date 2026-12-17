@@ -1233,7 +1233,18 @@ function markdownToJiraWiki(md) {
   return out.join('\n');
 }
 
+// Режимы разрешений, которые принимает claude --permission-mode
+const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan', 'default'];
+/**
+ * Аргументы режима разрешений агента. Пусто (или неизвестное значение) — флаг не передаём,
+ * и действует defaultMode из ~/.claude/settings.json: агенту разрешено то же, что пользователю в Claude Code.
+ */
+function permissionArgs(mode) {
+  return PERMISSION_MODES.includes(mode) ? ['--permission-mode', mode] : [];
+}
+
 module.exports = {
+  PERMISSION_MODES, permissionArgs,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,

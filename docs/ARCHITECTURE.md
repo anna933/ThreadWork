@@ -36,7 +36,7 @@
 
 ## Запуски Claude Code
 
-Claude запускается как `claude -p --output-format stream-json --verbose` с `--permission-mode`, `--allowedTools` / `--disallowedTools`, `--model`, `--append-system-prompt`, `--add-dir`; продолжение — `--resume <session>`. На Windows — через `shell: true` с ручным экранированием (`quoteCmdArg`), остановка — `taskkill /T /F`. Поток событий разбирается `parseStreamLine` и показывается в чате.
+Claude запускается как `claude -p --output-format stream-json --verbose` с `--allowedTools` (добавка к `permissions.allow` из `~/.claude/settings.json`), `--permission-mode` только если в Настройках выбран режим (пусто — `defaultMode` пользователя, `permissionArgs`), `--model`, `--append-system-prompt`, `--add-dir`; продолжение — `--resume <session>`. На Windows — через `shell: true` с ручным экранированием (`quoteCmdArg`), остановка — `taskkill /T /F`. Поток событий разбирается `parseStreamLine` и показывается в чате.
 
 Запуски не ограничены по количеству: все поставленные стартуют сразу.
 
@@ -58,7 +58,7 @@ Claude запускается как `claude -p --output-format stream-json --ve
 - Повторное ревью перепроверяет мои прежние треды: исправленные резолвит, по неисправленным отвечает, ищет новые замечания.
 - **С третьего раунда** (у меня уже ≥2 заметок `mr-review Summary` на MR) новые замечания не публикуются, а возвращаются JSON-блоком (`parseFindings`) и показываются в чате с галочками. Решение продолжает ту же сессию: публикуются только отмеченные, затем Summary и merge gate.
 - Вопрос «Ставить апрув?» — только если `approvalBlockers` (logic.cjs) пуст: нет моих открытых тредов, открытых critical/major коллег, critical/major в последнем моём Summary или в отчёте агента (`severityCounts`), вердикта «request changes». Иначе `approvalAsks` получает запись `state: 'blocked'` с причинами. Апрув ставится только после «Да».
-- Каждая сессия ревью MR запоминается в `r.reviewSessions` (`ref`, `sessionId`, `cwd`). После ревью нескольких MR сессия чата — MR с блокером, иначе с вопросом об апруве, иначе первый; `dev:reviewSession` переключает её (`selectReviewSession`), «Нет» на апрув — тоже. Сообщения чата в линии ревью идут с `REVIEW_TOOLS`, без правки файлов.
+- Каждая сессия ревью MR запоминается в `r.reviewSessions` (`ref`, `sessionId`, `cwd`). После ревью нескольких MR сессия чата — MR с блокером, иначе с вопросом об апруве, иначе первый; `dev:reviewSession` переключает её (`selectReviewSession`), «Нет» на апрув — тоже. Сообщения чата в линии ревью идут с `REVIEW_TOOLS` поверх разрешений пользователя из Claude Code.
 - Саморевью своих MR — тот же `/mr-review`.
 
 ### План задачи

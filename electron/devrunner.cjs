@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { parseStreamLine, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
+const { parseStreamLine, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
 const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
@@ -35,12 +35,12 @@ const REVIEW_SYSTEM_PROMPT = [
 const REVIEW_SELF_SYSTEM_PROMPT = REVIEW_SYSTEM_PROMPT;
 // Сборка и тесты .NET Framework из skill threadwork-develop (MSBuild, vstest) — добавляются к разрешённым командам разработки
 // Чтение Jira/Confluence через коннекторы claude.ai: в режиме -p инструмент вне --allowedTools отклоняется,
-// и агент считал коннектор «не авторизованным». Только чтение — запись (комментарии, переходы, ворклоги) не разрешена.
+// и агент считал коннектор «не авторизованным». Остальное (в том числе запись в Jira) — по разрешениям из ~/.claude/settings.json.
 const JIRA_READ_TOOLS = ["claude_ai_Atlassian", "claude_ai_Atlassian_MCP"].flatMap((srv) => [
   "getJiraIssue", "searchJiraIssuesUsingJql", "listJiraIssueComments", "getJiraIssueRemoteIssueLinks", "getAccessibleAtlassianResources",
   "atlassianUserInfo", "getConfluencePage", "searchConfluenceUsingCql", "searchConfluence", "getConfluenceContent", "search", "fetch",
 ].map((t) => `mcp__${srv}__${t}`)).join(" ");
-// План задачи — только чтение: файлы, история git, Jira/Confluence (без Edit/Write и записи в git)
+// План задачи: файлы, история git, Jira/Confluence — поверх разрешений Claude Code пользователя (промпт просит ничего не менять)
 const PLAN_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git grep:*)', 'Bash(git blame:*)', 'Bash(ls:*)', ...JIRA_READ_TOOLS.split(' ')].join(',');
 const PLAN_SIGNATURE = TASK_PLAN_SIGNATURE; // план в Jira — на английском
 // почему разработку без плана не начинаем (pickTaskPlan → reason)
@@ -775,12 +775,12 @@ class DevRunner extends EventEmitter {
     // вложения из чата лежат вне рабочей папки — открываем агенту доступ к ним
     let spawnOpts = job.addDirs?.length ? { addDirs: job.addDirs } : {};
     let devSession = null;
-    // план и ответы в его чате — та же сессия только для чтения: без правок файлов и записи в git
+    // план и ответы в его чате — та же сессия; инструменты чтения добавляются к разрешениям пользователя
     if (r.line === 'plan') {
-      spawnOpts = { ...spawnOpts, permissionMode: 'default', allowedTools: PLAN_TOOLS, addDirs: [...(spawnOpts.addDirs || []), ...(r.planRepos || []).map((x) => x.path)] };
+      spawnOpts = { ...spawnOpts, allowedTools: PLAN_TOOLS, addDirs: [...(spawnOpts.addDirs || []), ...(r.planRepos || []).map((x) => x.path)] };
     }
-    // чат ревью (например, после «Нет» на апрув) — инструменты ревью: читать код и писать в MR, но не править файлы
-    if (r.line === 'review') spawnOpts = { ...spawnOpts, permissionMode: 'default', allowedTools: REVIEW_TOOLS };
+    // чат ревью (например, после «Нет» на апрув) — инструменты ревью добавляются к разрешениям пользователя
+    if (r.line === 'review') spawnOpts = { ...spawnOpts, allowedTools: REVIEW_TOOLS };
     if (job.kind === 'conflict') {
       const d = settings.dev;
       spawnOpts = { model: d.conflictModel ?? 'sonnet', effort: d.conflictEffort ?? 'medium' };
@@ -852,7 +852,7 @@ class DevRunner extends EventEmitter {
           out = await this.spawnClaude(r, assets.prompt, dev, false, {
             // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
             cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : r.self ? REVIEW_SELF_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
-            allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: job.model || '', effort: r.effort || '',
+            allowedTools: REVIEW_TOOLS, model: job.model || '', effort: r.effort || '',
             addDirs: [assets.dir, ...(assets.worktree ? [path.dirname(assets.worktree)] : [])], tag: mr.ref, track, timeSink,
           });
           // раунд 3+: агент вернул новые замечания, не публикуя их → мне на решение
@@ -933,7 +933,7 @@ class DevRunner extends EventEmitter {
       : 'Решение человека: новые замечания НЕ публикуй ни одного. Выполни шаг 12: Summary (новых замечаний к публикации нет), перезапуск merge gate; worktree ревью НЕ удаляй. Коротко отчитайся по-русски.';
     r.sessionId = ask.sessionId;
     const out = await this.spawnClaude(r, message, dev, true, {
-      cwd: ask.cwd, allowedTools: REVIEW_TOOLS, permissionMode: 'default', model: ask.model || '', effort: r.effort || '', tag: ask.ref,
+      cwd: ask.cwd, allowedTools: REVIEW_TOOLS, model: ask.model || '', effort: r.effort || '', tag: ask.ref,
       addDirs: ask.worktree ? [path.dirname(ask.worktree)] : [],
       appendSystemPrompt: 'This is a non-interactive run started from the ThreadWork desktop app; nobody will answer questions. Follow the human decision in the message exactly. Never switch the branch of the main working tree.',
     });
@@ -1082,8 +1082,10 @@ class DevRunner extends EventEmitter {
 
   /** Один процесс Claude. Возвращает { result, code, errBuf, stopped }; статус запуска выставляет вызывающий. */
   spawnClaude(r, prompt, dev, resume, opts = {}) {
-    const mode = opts.permissionMode || dev.permissionMode || 'acceptEdits';
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mode];
+    // режим разрешений: пусто — как в Claude Code пользователя (defaultMode из ~/.claude/settings.json);
+    // permissions.allow оттуда Claude подхватывает сам — агенту разрешено всё то же, что пользователю
+    const mode = opts.permissionMode ?? dev.permissionMode ?? '';
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', ...permissionArgs(mode)];
     // разработке (не ревью) добавляем сборку и тесты .NET из skill — даже если в настройках сохранён старый список
     const tools = [...new Set(String(opts.allowedTools ?? `${dev.allowedTools || ''} ${DEV_EXTRA_TOOLS}`).split(/[\s,]+/).filter(Boolean))];
     if (tools.length) args.push('--allowedTools', tools.join(','));
@@ -1108,7 +1110,7 @@ class DevRunner extends EventEmitter {
     if (!resume && !opts.tag) r.context = null; // новая сессия — контекст с нуля
     if (!opts.tag || !r.agents) r.agents = { running: {}, finished: 0 };
     r.cwd = cwd; // для продолжения сессии и терминала: сессии Claude привязаны к папке
-    this.log(r, { kind: 'info', text: `Claude Code ${resume ? 'продолжает сессию' : 'стартует'} (${mode})` });
+    this.log(r, { kind: 'info', text: `Claude Code ${resume ? 'продолжает сессию' : 'стартует'} (${mode || 'режим разрешений как в Claude Code'})` });
 
     return new Promise((resolve) => {
       const child = isWin

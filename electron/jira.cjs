@@ -170,7 +170,7 @@ function updateComponents(key, add = [], remove = []) {
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}`, { method: 'PUT', body: { update: { components: ops } } });
 }
 
-/** Комментарий к задаче (разметка Jira wiki, API v2). Пишет только приложение — агентам Jira только на чтение. */
+/** Комментарий к задаче (разметка Jira wiki, API v2). Так публикует план приложение. */
 function addComment(key, body) {
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}/comment`, { method: 'POST', body: { body } });
 }
