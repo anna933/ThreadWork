@@ -1,4 +1,5 @@
 import React from 'react';
+import { mdBlocks } from './md.mjs';
 
 export const api = window.api;
 
@@ -9,11 +10,17 @@ export const api = window.api;
 export function renderMd(text, opts = {}) {
   // opts.copy — у каждого пункта и абзаца кнопка «копировать» (видна при наведении), копирует текст без разметки.
   const copy = (raw) => (opts.copy ? <CopyBtn text={mdPlain(raw)} /> : null);
-  const lines = String(text || '').split('\n').map((l) => l.trimEnd());
   const out = [];
   let list = [];
   const flush = () => { if (list.length) { out.push(<ul key={`u${out.length}`}>{list}</ul>); list = []; } };
-  lines.forEach((l, idx) => {
+  mdBlocks(text).forEach((b, idx) => {
+    // блок кода (```powershell …): как есть, моноширинным, с кнопкой «копировать» — команды из ответа копируют целиком
+    if (b.type === 'code') {
+      flush();
+      out.push(<div key={idx} className="md-code"><pre><code>{b.text}</code></pre><CopyBtn text={b.text} /></div>);
+      return;
+    }
+    const l = b.text.trimEnd();
     if (!l.trim()) { flush(); return; }
     const m = l.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
     if (m) {
@@ -41,7 +48,9 @@ export function mdPlain(s) {
 
 /** Весь markdown-текст как простой: пункты списков — «- …», заголовки без #, разметка снята. */
 export function mdPlainAll(text) {
-  return String(text || '').split('\n').map((l) => {
+  return mdBlocks(text).map((b) => {
+    if (b.type === 'code') return b.text;
+    const l = b.text;
     const m = l.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
     if (m) return `${m[1]}- ${mdPlain(m[2])}`;
     return mdPlain(l.replace(/^#{1,3}\s+/, ''));

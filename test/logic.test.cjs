@@ -1344,3 +1344,17 @@ test('suggestPlanLine: линия плана по тексту задачи', ()
   const r = suggestPlanLine(iss({ description: 'ветка hq', comment: { comments: [{ body: 'нет, делаем в ветке dev' }] } }), ['hq', 'dev']);
   assert.equal(r.line, 'dev');
 });
+
+test('mdBlocks: блоки кода отдельно, с языком; отступ ограды снимается; незакрытый — до конца', async () => {
+  const { mdBlocks } = await import('../src/md.mjs');
+  const t = ['Из папки:', '```powershell', '& "C:\\x\\run.ps1" -Setup', '```', '1. Шаг', '   ```', '   git status', '     indented', '   ```', 'хвост'].join('\n');
+  assert.deepEqual(mdBlocks(t), [
+    { type: 'line', text: 'Из папки:' },
+    { type: 'code', lang: 'powershell', text: '& "C:\\x\\run.ps1" -Setup' },
+    { type: 'line', text: '1. Шаг' },
+    { type: 'code', lang: '', text: 'git status\n  indented' },
+    { type: 'line', text: 'хвост' },
+  ]);
+  assert.deepEqual(mdBlocks('a\n~~~\nx ``` y\n'), [{ type: 'line', text: 'a' }, { type: 'code', lang: '', text: 'x ``` y\n' }]);
+  assert.deepEqual(mdBlocks('просто `код` в строке'), [{ type: 'line', text: 'просто `код` в строке' }]);
+});
