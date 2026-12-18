@@ -59,6 +59,26 @@ async function myWorklogs(accountId, date) {
   return (r?.results || []).map((w) => ({ issueId: String(w.issue?.id || ''), seconds: Number(w.timeSpentSeconds) || 0 })).filter((w) => w.issueId);
 }
 
+/** График Tempo за период: [{ date, requiredSeconds, type }]. */
+async function scheduleRange(accountId, from, to) {
+  const q = new URLSearchParams({ from, to });
+  const r = await request(`/user-schedule/${encodeURIComponent(accountId)}?${q}`);
+  return r?.results || [];
+}
+
+/** Все мои записи Tempo за период, со всеми полями (постранично, не больше 5000). */
+async function myWorklogsRange(accountId, from, to) {
+  const out = [];
+  for (let offset = 0; offset < 5000; offset += 1000) {
+    const q = new URLSearchParams({ from, to, limit: '1000', offset: String(offset) });
+    const r = await request(`/worklogs/user/${encodeURIComponent(accountId)}?${q}`);
+    const page = r?.results || [];
+    out.push(...page);
+    if (page.length < 1000 || !r?.metadata?.next) break;
+  }
+  return out;
+}
+
 /**
  * Списать время в Tempo. activity — research | review | development | testing | fill (добивка до нормы, без атрибута).
  * Если за эту дату в задаче уже есть своя запись с тем же видом работы — время дописывается в неё (merged: true).
@@ -95,4 +115,4 @@ async function addWorklog({ issueId, accountId, seconds, date, startTime, descri
   });
 }
 
-module.exports = { check, reset, claudeAttribute, addWorklog, daySchedule, myWorklogs };
+module.exports = { check, reset, claudeAttribute, addWorklog, daySchedule, myWorklogs, scheduleRange, myWorklogsRange };

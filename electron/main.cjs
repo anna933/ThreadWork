@@ -19,7 +19,7 @@ const tempo = require('./tempo.cjs');
 const timelog = require('./timelog.cjs');
 const { projectForIssue } = require('./logic.cjs');
 const { DevRunner } = require('./devrunner.cjs');
-const { parseDuration, fmtDuration, localTime } = require('./logic.cjs');
+const { parseDuration, fmtDuration, localTime, localDate, datesBetween, buildTimesheet } = require('./logic.cjs');
 
 let win = null;
 let runner = null;
@@ -240,6 +240,27 @@ function registerIpc() {
     for (const w of logs) { const k = keyOf[w.issueId] || `#${w.issueId}`; loggedMin[k] = (loggedMin[k] || 0) + w.seconds / 60; }
     for (const k of Object.keys(loggedMin)) loggedMin[k] = Math.round(loggedMin[k]);
     return { date, normMin: Math.round((sched ? sched.seconds : fallback) / 60), normSource: sched ? 'tempo' : 'settings', dayType: sched?.type || '', loggedMin, tasks, serviceKey: /^[A-Z][A-Z0-9]+-\d+$/.test(service) ? service : '' };
+  });
+  // табель как в Tempo: мои записи за период по задачам и дням, норма по графику и недобор (buildTimesheet в logic.cjs)
+  handle('time:sheet', async (from, to) => {
+    if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '')) || from > to) throw new Error('период должен быть в формате ГГГГ-ММ-ДД');
+    const me = await jira.myself();
+    const [sched, logs, claudeAttr] = await Promise.all([
+      tempo.scheduleRange(me.accountId, from, to).catch(() => null),
+      tempo.myWorklogsRange(me.accountId, from, to),
+      tempo.claudeAttribute().catch(() => null),
+    ]);
+    const ids = [...new Set(logs.map((w) => String(w.issue?.id || '')).filter((x) => /^\d+$/.test(x)))];
+    const issues = {};
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const found = await jira.searchJql(`id in (${chunk.join(',')})`, 100)
+        .catch(() => Promise.all(chunk.map((x) => jira.searchJql(`id = ${x}`, 1).catch(() => []))).then((x) => x.flat()));
+      for (const it of found) issues[String(it.id)] = { key: it.key, summary: it.fields?.summary || '' };
+    }
+    const fallbackSec = Math.round((Number(store.getSettings().tempo?.dayHours) || 8) * 3600);
+    const sheet = buildTimesheet({ dates: datesBetween(from, to), schedule: sched, worklogs: logs, issues, claudeAttr, fallbackSec, today: localDate(Date.now()) });
+    return { from, to, normSource: sched ? 'tempo' : 'settings', ...sheet };
   });
   handle('time:remove', (ids) => { timelog.remove(ids || []); return timelog.list(); });
   handle('time:log', async (items) => {

@@ -1113,6 +1113,76 @@ function mergedWorklogBody(w, { seconds, description }) {
   return body;
 }
 
+/** Даты ГГГГ-ММ-ДД с from по to включительно (не больше 62 дней). */
+function datesBetween(from, to) {
+  const out = [];
+  const end = Date.parse(to + 'T00:00:00Z');
+  for (let t = Date.parse(from + 'T00:00:00Z'); t <= end && out.length < 62; t += 86400000) out.push(new Date(t).toISOString().slice(0, 10));
+  return out;
+}
+
+/**
+ * Табель как в Tempo: задачи × дни за период, итог дня, норма по графику и сколько не затрекано.
+ *  dates     — дни периода;
+ *  schedule  — [{ date, requiredSeconds, type }] из графика Tempo или null (графика нет — норма fallbackSec в будни);
+ *  worklogs  — мои записи Tempo: [{ issueId, startDate, timeSpentSeconds, description, attributes }];
+ *  issues    — { issueId: { key, summary } } из Jira;
+ *  claudeAttr— { key, values } атрибута «Claude AI …» или null — чтобы отметить время Claude;
+ *  today     — сегодняшняя дата: «не затрекано» считается только по прошедшим дням и сегодня.
+ */
+function buildTimesheet({ dates = [], schedule = null, worklogs = [], issues = {}, claudeAttr = null, fallbackSec = 28800, today = '' } = {}) {
+  const sched = {};
+  for (const d of schedule || []) sched[d.date] = d;
+  const claudeValues = new Set(Object.values(claudeAttr?.values || {}));
+  const inPeriod = new Set(dates);
+  const rows = {};
+  const daySec = {};
+  for (const w of worklogs || []) {
+    const date = w.startDate;
+    if (!inPeriod.has(date)) continue;
+    const id = String(w.issue?.id ?? w.issueId ?? '');
+    const sec = Number(w.timeSpentSeconds) || 0;
+    const info = issues[id] || {};
+    const key = info.key || `#${id}`;
+    const r = rows[key] ||= { key, summary: info.summary || '', sec: {}, claudeSec: 0, notes: {} };
+    r.sec[date] = (r.sec[date] || 0) + sec;
+    if (claudeAttr && worklogAttrs(w).some((a) => a.key === claudeAttr.key && claudeValues.has(a.value))) r.claudeSec += sec;
+    const note = String(w.description || '').trim();
+    if (note) (r.notes[date] ||= []).push(note);
+    daySec[date] = (daySec[date] || 0) + sec;
+  }
+  const days = dates.map((date) => {
+    const s = sched[date];
+    const wd = new Date(date + 'T00:00:00Z').getUTCDay();
+    const normSec = schedule ? (s ? Number(s.requiredSeconds) || 0 : 0) : (wd === 0 || wd === 6 ? 0 : fallbackSec);
+    const normMin = Math.round(normSec / 60);
+    const loggedMin = Math.round((daySec[date] || 0) / 60);
+    const past = !today || date <= today;
+    return {
+      date, weekday: wd, normMin, loggedMin, type: s?.type || '', past, today: date === today,
+      missingMin: past ? Math.max(0, normMin - loggedMin) : 0,
+      overMin: Math.max(0, loggedMin - normMin),
+    };
+  });
+  const list = Object.values(rows).map((r) => {
+    const cells = Object.fromEntries(Object.entries(r.sec).map(([d, s]) => [d, Math.round(s / 60)]));
+    const totalMin = Math.round(Object.values(r.sec).reduce((n, s) => n + s, 0) / 60);
+    return { key: r.key, summary: r.summary, cells, totalMin, claudeMin: Math.round(r.claudeSec / 60), notes: r.notes };
+  }).sort((a, b) => b.totalMin - a.totalMin || a.key.localeCompare(b.key));
+  const sum = (f) => days.reduce((n, d) => n + f(d), 0);
+  return {
+    days, rows: list,
+    totals: {
+      loggedMin: sum((d) => d.loggedMin),
+      normMin: sum((d) => d.normMin),
+      normToDateMin: sum((d) => (d.past ? d.normMin : 0)),
+      missingMin: sum((d) => d.missingMin),
+      overMin: sum((d) => d.overMin),
+      missingDays: days.filter((d) => d.missingMin > 0).length,
+    },
+  };
+}
+
 /** Имя вложения для диска: без путей и запрещённых в Windows символов, не длиннее 120. */
 function safeFileName(name, fallback = 'file') {
   let n = String(name || '').split(/[\\/]/).pop().replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
@@ -1270,7 +1340,7 @@ module.exports = {
   PERMISSION_MODES, permissionArgs, splitQueueResults,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
-  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,
+  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,

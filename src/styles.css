@@ -280,3 +280,15 @@ li:hover > .copyline, p:hover > .copyline, .copyline:focus-visible, .copyline.do
 /* на вкладках «Мои / Не мои»: сколько запусков Claude сейчас работает */
 .tabbusy { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--accent); font-weight: 600; }
 .tabbusy .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: agentpulse 1.4s ease-in-out infinite; }
+/* табель «как в Tempo»: задачи × дни */
+.tswrap { overflow-x: auto; }
+.timesheet th, .timesheet td { text-align: center; white-space: nowrap; padding: 5px 6px; font-size: 12px; }
+.timesheet .tskey { text-align: left; min-width: 200px; max-width: 320px; white-space: normal; }
+.timesheet .tssum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.timesheet .tsnum { text-align: right; border-left: 1px solid var(--border); }
+.timesheet .tsdate { font-size: 13px; font-weight: 600; color: var(--text); }
+.timesheet .free { background: var(--surface-2); color: var(--faint); }
+.timesheet .now { background: var(--accent-bg); }
+.timesheet tfoot td { border-top: 1px solid var(--border-strong); }
+.timesheet .tsmiss { border: none; background: none; padding: 0; cursor: pointer; color: var(--bad); font-weight: 600; font-size: 12px; }
+.timesheet .tsmiss:hover { text-decoration: underline; }

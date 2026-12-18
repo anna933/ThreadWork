@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, Chip } from './ui.jsx';
-import { minutesUp, planDayFill, overEstimateMin } from './timemath.mjs';
+import { minutesUp, planDayFill, overEstimateMin, periodRange, shiftPeriod, fmtHM } from './timemath.mjs';
 
 const KINDS = [
   ['research', 'Claude AI Research'],
@@ -123,9 +123,10 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
  * День до нормы: норма по графику Tempo, что уже в Tempo за день, время Claude этого дня (отмеченное)
  * и добивка недостающего обычными записями (без атрибута Claude) на мои задачи дня — в пределах их оценки.
  */
-function DayFill({ pending, row, pendingMin, send, busy, go }) {
-  const dates = [...new Set([today(), ...pending.map((p) => p.date)])].sort().reverse();
-  const [date, setDate] = useState(dates.includes(today()) ? today() : dates[0]);
+function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
+  const dates = [...new Set([today(), ...(initialDate ? [initialDate] : []), ...pending.map((p) => p.date)])].sort().reverse();
+  const [date, setDate] = useState(initialDate || (dates.includes(today()) ? today() : dates[0]));
+  useEffect(() => { if (initialDate) setDate(initialDate); }, [initialDate]);
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
@@ -216,6 +217,120 @@ function DayFill({ pending, row, pendingMin, send, busy, go }) {
   );
 }
 
+/**
+ * Табель как в Tempo: мои записи за неделю или месяц — задачи по строкам, дни по столбцам;
+ * внизу итог дня, норма по графику Tempo и сколько не затрекано (по прошедшим дням и сегодня).
+ */
+const WD = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+function Timesheet({ go, onFill }) {
+  const [kind, setKind] = useState(() => localStorage.getItem('timesheetKind') || 'week');
+  const [anchor, setAnchor] = useState(today());
+  const [sheet, setSheet] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState('');
+  const { from, to } = periodRange(kind, anchor);
+
+  async function load() {
+    setLoading(true); setErr('');
+    try { setSheet(await api.timeSheet(from, to)); } catch (e) { setErr(e.message); setSheet(null); } finally { setLoading(false); }
+  }
+  useEffect(() => { load(); }, [from, to]);
+  useEffect(() => { localStorage.setItem('timesheetKind', kind); }, [kind]);
+
+  const cur = periodRange(kind, today());
+  const title = kind === 'month'
+    ? new Date(from + 'T00:00:00').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })
+    : `${from.slice(8)}.${from.slice(5, 7)} – ${to.slice(8)}.${to.slice(5, 7)}.${to.slice(0, 4)}`;
+  const s = sheet && sheet.from === from && sheet.to === to ? sheet : null;
+  const dayCls = (d) => ['tsday', d.normMin === 0 ? 'free' : '', d.today ? 'now' : ''].filter(Boolean).join(' ');
+
+  return (
+    <div>
+      <div className="manualrow small">
+        <div className="seg">
+          <button className={kind === 'week' ? 'on' : ''} onClick={() => setKind('week')}>Неделя</button>
+          <button className={kind === 'month' ? 'on' : ''} onClick={() => setKind('month')}>Месяц</button>
+        </div>
+        <button className="small" onClick={() => setAnchor(shiftPeriod(kind, anchor, -1))} title="Предыдущий период">←</button>
+        <b style={{ minWidth: 150, textAlign: 'center' }}>{title}</b>
+        <button className="small" onClick={() => setAnchor(shiftPeriod(kind, anchor, 1))} title="Следующий период">→</button>
+        {(cur.from !== from) && <button className="small" onClick={() => setAnchor(today())}>Сегодня</button>}
+        <button className="small" disabled={loading} onClick={load}>{loading ? 'Загружаю…' : 'Обновить'}</button>
+      </div>
+      {err && <div className="err">{err}</div>}
+      {s && (
+        <>
+          <div className="small" style={{ margin: '10px 0 4px' }}>
+            Списано <b>{fmtMin(s.totals.loggedMin)}</b> из нормы {fmtMin(s.totals.normToDateMin)} по сегодня
+            {s.totals.normMin !== s.totals.normToDateMin && <span className="muted"> (за весь период {fmtMin(s.totals.normMin)})</span>}
+            {' · '}{s.totals.missingMin > 0
+              ? <span className="bad">не затрекано {fmtMin(s.totals.missingMin)} в {s.totals.missingDays} {s.totals.missingDays === 1 ? 'дне' : 'днях'}</span>
+              : <span className="ok">недобора нет</span>}
+            {s.normSource !== 'tempo' && <span className="xs muted"> · норма из настроек — график Tempo недоступен</span>}
+          </div>
+          <div className="tswrap">
+            <table className="timetable timesheet">
+              <thead>
+                <tr>
+                  <th className="tskey">Задача</th>
+                  {s.days.map((d) => (
+                    <th key={d.date} className={dayCls(d)} title={d.type ? `${d.date} · ${d.type}` : d.date}>
+                      <div>{WD[d.weekday]}</div><div className="tsdate">{Number(d.date.slice(8))}</div>
+                    </th>
+                  ))}
+                  <th className="tsnum">Итого</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!s.rows.length && <tr><td colSpan={s.days.length + 2} className="muted small">За период записей в Tempo нет</td></tr>}
+                {s.rows.map((r) => (
+                  <tr key={r.key}>
+                    <td className="tskey">
+                      {r.key.startsWith('#') ? <span className="muted">{r.key}</span> : <Chip tone="acc" onClick={() => go('board', { key: r.key })}>{r.key}</Chip>}
+                      {r.claudeMin > 0 && <span className="xs muted" title="Из них с видом работы «Claude AI …»"> Claude {fmtHM(r.claudeMin)}</span>}
+                      {r.summary && <div className="xs muted tssum" title={r.summary}>{r.summary}</div>}
+                    </td>
+                    {s.days.map((d) => (
+                      <td key={d.date} className={dayCls(d)} title={(r.notes[d.date] || []).join('\n')}>{r.cells[d.date] ? fmtHM(r.cells[d.date]) : ''}</td>
+                    ))}
+                    <td className="tsnum"><b>{fmtHM(r.totalMin)}</b></td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td className="tskey">Итого за день</td>
+                  {s.days.map((d) => <td key={d.date} className={dayCls(d)}><b>{d.loggedMin ? fmtHM(d.loggedMin) : ''}</b></td>)}
+                  <td className="tsnum"><b>{fmtHM(s.totals.loggedMin)}</b></td>
+                </tr>
+                <tr className="muted">
+                  <td className="tskey">Норма</td>
+                  {s.days.map((d) => <td key={d.date} className={dayCls(d)}>{d.normMin ? fmtHM(d.normMin) : '—'}</td>)}
+                  <td className="tsnum">{fmtHM(s.totals.normMin)}</td>
+                </tr>
+                <tr>
+                  <td className="tskey">Не затрекано</td>
+                  {s.days.map((d) => (
+                    <td key={d.date} className={dayCls(d)}>
+                      {d.missingMin > 0
+                        ? <button className="tsmiss" title="Открыть «День до нормы» на эту дату" onClick={() => onFill(d.date)}>−{fmtHM(d.missingMin)}</button>
+                        : d.overMin > 0 ? <span className="xs warn" title="Больше нормы">+{fmtHM(d.overMin)}</span>
+                        : d.past && d.normMin > 0 ? <span className="ok">✓</span> : ''}
+                    </td>
+                  ))}
+                  <td className="tsnum">{s.totals.missingMin > 0 ? <b className="bad">−{fmtHM(s.totals.missingMin)}</b> : <span className="ok">✓</span>}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <div className="xs muted" style={{ marginTop: 6 }}>Все мои записи Tempo, в том числе внесённые не из ThreadWork. Наведи на ячейку — комментарии записей. «Не затрекано» считается по прошедшим дням и сегодня; нажми на него — откроется «День до нормы» на эту дату.</div>
+        </>
+      )}
+      {!s && loading && <div className="empty">Загружаю табель…</div>}
+    </div>
+  );
+}
+
 /** Моя задача (я исполнитель в Jira) или чужая — чтобы было видно, куда списываю время. */
 function OwnerTag({ o }) {
   if (!o) return null;
@@ -226,6 +341,9 @@ function OwnerTag({ o }) {
 
 export default function Time({ go }) {
   const busyKeys = useBusyKeys();
+  const [tab, setTab] = useState(() => localStorage.getItem('timeTab') || 'pending');
+  const [fillDate, setFillDate] = useState('');
+  useEffect(() => { localStorage.setItem('timeTab', tab); }, [tab]);
   const [data, setData] = useState(null);
   const [edits, setEdits] = useState({}); // id → { on, minutes, description }
   const [busy, setBusy] = useState(false);
@@ -298,9 +416,28 @@ export default function Time({ go }) {
     setData(await api.timeRemove([p.id]));
   }
 
+  const tabs = (
+    <div className="seg" style={{ marginBottom: 12 }}>
+      <button className={tab === 'pending' ? 'on' : ''} onClick={() => setTab('pending')}>К списанию{data.pending.length ? ` (${data.pending.length})` : ''}</button>
+      <button className={tab === 'sheet' ? 'on' : ''} onClick={() => setTab('sheet')}>Табель по дням</button>
+    </div>
+  );
+
+  if (tab === 'sheet') {
+    return (
+      <div className="scroll">
+        <div className="timepage">
+          {tabs}
+          <Timesheet go={go} onFill={(d) => { setFillDate(d); setTab('pending'); setTimeout(() => document.querySelector('.dayfill')?.scrollIntoView({ behavior: 'smooth' }), 50); }} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="scroll">
       <div className="timepage">
+        {tabs}
         <h3>Время Claude к списанию в Tempo</h3>
         <p className="small muted">Копится само по фактическому времени запусков: ревью → Code review, разработка → Development, команды с тестами → Testing, новая задача до первой правки кода и анализ Open-задач → Research. В Tempo уходит только по кнопке; минуты можно поправить.</p>
 
@@ -344,7 +481,7 @@ export default function Time({ go }) {
           </div>
         )}
 
-        <DayFill pending={data.pending} row={row} pendingMin={pendingMin} send={send} busy={busy} go={go} />
+        <DayFill pending={data.pending} row={row} pendingMin={pendingMin} send={send} busy={busy} go={go} initialDate={fillDate} />
 
         <h4 style={{ marginTop: 28 }}>Добавить вручную</h4>
         <div className="manualrow">
