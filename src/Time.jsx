@@ -224,6 +224,8 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
 const WD = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 function Timesheet({ go, onFill }) {
   const [kind, setKind] = useState(() => localStorage.getItem('timesheetKind') || 'week');
+  const [view, setView] = useState(() => localStorage.getItem('timesheetView') || 'list');
+  useEffect(() => { localStorage.setItem('timesheetView', view); }, [view]);
   const [anchor, setAnchor] = useState(today());
   const [sheet, setSheet] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -251,6 +253,10 @@ function Timesheet({ go, onFill }) {
           <button className={kind === 'week' ? 'on' : ''} onClick={() => setKind('week')}>Неделя</button>
           <button className={kind === 'month' ? 'on' : ''} onClick={() => setKind('month')}>Месяц</button>
         </div>
+        <div className="seg">
+          <button className={view === 'list' ? 'on' : ''} onClick={() => setView('list')} title="Колонки по дням, в них карточки записей — как «Список» в Tempo">Список</button>
+          <button className={view === 'table' ? 'on' : ''} onClick={() => setView('table')} title="Задачи × дни — как «Табель» в Tempo">Таблица</button>
+        </div>
         <button className="small" onClick={() => setAnchor(shiftPeriod(kind, anchor, -1))} title="Предыдущий период">←</button>
         <b style={{ minWidth: 150, textAlign: 'center' }}>{title}</b>
         <button className="small" onClick={() => setAnchor(shiftPeriod(kind, anchor, 1))} title="Следующий период">→</button>
@@ -268,7 +274,8 @@ function Timesheet({ go, onFill }) {
               : <span className="ok">недобора нет</span>}
             {s.normSource !== 'tempo' && <span className="xs muted"> · норма из настроек — график Tempo недоступен</span>}
           </div>
-          <div className="tswrap">
+          {view === 'list' && <TsList days={s.days} go={go} onFill={onFill} />}
+          {view === 'table' && <div className="tswrap">
             <table className="timetable timesheet">
               <thead>
                 <tr>
@@ -322,11 +329,53 @@ function Timesheet({ go, onFill }) {
                 </tr>
               </tfoot>
             </table>
-          </div>
-          <div className="xs muted" style={{ marginTop: 6 }}>Все мои записи Tempo, в том числе внесённые не из ThreadWork. Наведи на ячейку — комментарии записей. «Не затрекано» считается по прошедшим дням и сегодня; нажми на него — откроется «День до нормы» на эту дату.</div>
+          </div>}
+          <div className="xs muted" style={{ marginTop: 6 }}>Все мои записи Tempo, в том числе внесённые не из ThreadWork.{view === 'table' && ' Наведи на ячейку — комментарии записей.'} «Не затрекано» считается по прошедшим дням и сегодня; нажми на него — откроется «День до нормы» на эту дату.</div>
         </>
       )}
       {!s && loading && <div className="empty">Загружаю табель…</div>}
+    </div>
+  );
+}
+
+/** Вид «Список» как в Tempo: колонка на день — сколько из нормы, полоска, «+» (День до нормы) и карточки записей.
+ *  Выходные без записей не показываем, как Tempo. */
+function TsList({ days, go, onFill }) {
+  const shown = days.filter((d) => d.normMin > 0 || d.entries.length);
+  if (!shown.length) return <div className="empty">За период рабочих дней и записей нет</div>;
+  return (
+    <div className="tslist" style={shown.length <= 7 ? { gridTemplateColumns: `repeat(${shown.length}, minmax(170px, 1fr))` } : undefined}>
+      {shown.map((d) => {
+        const full = d.normMin > 0 && d.loggedMin >= d.normMin;
+        const pct = d.normMin ? Math.min(100, Math.round((d.loggedMin / d.normMin) * 100)) : (d.loggedMin ? 100 : 0);
+        return (
+          <div key={d.date} className={['tscol', d.today ? 'now' : '', d.normMin === 0 ? 'free' : ''].filter(Boolean).join(' ')}>
+            <div className="tshead" title={d.type ? `${d.date} · ${d.type}` : d.date}>
+              <span><b>{WD[d.weekday]}</b> {Number(d.date.slice(8))}{d.date.slice(5, 7) !== days[0].date.slice(5, 7) || days.length > 7 ? `.${d.date.slice(5, 7)}` : ''}</span>
+              <span><b>{fmtHM(d.loggedMin)}</b> из {fmtHM(d.normMin)}</span>
+            </div>
+            <div className="tsbar"><div className={full ? 'ok' : ''} style={{ width: pct + '%' }} /></div>
+            <div className="tsstate">
+              {d.missingMin > 0
+                ? <button className="tsmiss" title="Открыть «День до нормы» на эту дату" onClick={() => onFill(d.date)}>не затрекано {fmtHM(d.missingMin)}</button>
+                : d.overMin > 0 ? <span className="xs warn">+{fmtHM(d.overMin)} сверх нормы</span>
+                : d.past && d.normMin > 0 ? <span className="xs ok">норма ✓</span> : <span className="xs muted">&nbsp;</span>}
+            </div>
+            <button className="tsadd" title="Списать время на этот день — «День до нормы»" onClick={() => onFill(d.date)}>+</button>
+            {d.entries.map((e, i) => (
+              <div key={e.id ?? i} className="tscard" title={e.note || e.summary}>
+                <div className="tsctitle">{e.summary || e.key}</div>
+                {e.note && <div className="xs muted tscnote">{e.note}</div>}
+                <div className="tscfoot">
+                  {e.key.startsWith('#') ? <span className="xs muted">{e.key}</span> : <Chip tone="acc" onClick={() => go('board', { key: e.key })}>{e.key}</Chip>}
+                  {e.claude && <span className="xs muted" title="Вид работы «Claude AI …»">Claude</span>}
+                  <b className="tscmin">{fmtHM(e.min)}</b>
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }

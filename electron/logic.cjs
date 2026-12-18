@@ -1262,6 +1262,7 @@ function buildTimesheet({ dates = [], schedule = null, worklogs = [], issues = {
   const inPeriod = new Set(dates);
   const rows = {};
   const daySec = {};
+  const dayEntries = {};
   for (const w of worklogs || []) {
     const date = w.startDate;
     if (!inPeriod.has(date)) continue;
@@ -1271,9 +1272,11 @@ function buildTimesheet({ dates = [], schedule = null, worklogs = [], issues = {
     const key = info.key || `#${id}`;
     const r = rows[key] ||= { key, summary: info.summary || '', sec: {}, claudeSec: 0, notes: {} };
     r.sec[date] = (r.sec[date] || 0) + sec;
-    if (claudeAttr && worklogAttrs(w).some((a) => a.key === claudeAttr.key && claudeValues.has(a.value))) r.claudeSec += sec;
+    const isClaude = !!claudeAttr && worklogAttrs(w).some((a) => a.key === claudeAttr.key && claudeValues.has(a.value));
+    if (isClaude) r.claudeSec += sec;
     const note = String(w.description || '').trim();
     if (note) (r.notes[date] ||= []).push(note);
+    (dayEntries[date] ||= []).push({ id: w.tempoWorklogId ?? null, key, summary: info.summary || '', note, min: Math.round(sec / 60), claude: isClaude, start: w.startTime || '' });
     daySec[date] = (daySec[date] || 0) + sec;
   }
   const days = dates.map((date) => {
@@ -1285,6 +1288,7 @@ function buildTimesheet({ dates = [], schedule = null, worklogs = [], issues = {
     const past = !today || date <= today;
     return {
       date, weekday: wd, normMin, loggedMin, type: s?.type || '', past, today: date === today,
+      entries: (dayEntries[date] || []).sort((a, b) => a.start.localeCompare(b.start)).map(({ start, ...e }) => e),
       missingMin: past ? Math.max(0, normMin - loggedMin) : 0,
       overMin: Math.max(0, loggedMin - normMin),
     };

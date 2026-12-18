@@ -333,3 +333,23 @@ li:hover > .copyline, p:hover > .copyline, .copyline:focus-visible, .copyline.do
 .timesheet tfoot td { border-top: 1px solid var(--border-strong); }
 .timesheet .tsmiss { border: none; background: none; padding: 0; cursor: pointer; color: var(--bad); font-weight: 600; font-size: 12px; }
 .timesheet .tsmiss:hover { text-decoration: underline; }
+/* вид «Список» как в Tempo: колонки-дни с карточками записей */
+.tslist { overflow-x: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; align-items: start; }
+.tscol { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tscol.free .tshead { color: var(--faint); }
+.tshead { display: flex; justify-content: space-between; gap: 6px; font-size: 13px; padding: 2px 2px 0; }
+.tscol.now .tshead { color: var(--accent); }
+.tsbar { height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.tsbar > div { height: 100%; background: var(--accent); }
+.tsbar > div.ok { background: var(--ok); }
+.tsstate { min-height: 16px; font-size: 12px; }
+.tsstate .tsmiss { border: none; background: none; padding: 0; cursor: pointer; color: var(--bad); font-weight: 600; font-size: 12px; }
+.tsstate .tsmiss:hover { text-decoration: underline; }
+.tsadd { width: 100%; padding: 4px 0; font-size: 16px; line-height: 1; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); color: var(--muted); cursor: pointer; }
+.tsadd:hover { color: var(--text); border-color: var(--border-strong); }
+.tscard { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; box-shadow: var(--shadow-card); }
+.tscard:hover { box-shadow: var(--shadow-hover); }
+.tsctitle { font-weight: 600; font-size: 13px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tscnote { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tscfoot { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.tscmin { margin-left: auto; font-size: 13px; }

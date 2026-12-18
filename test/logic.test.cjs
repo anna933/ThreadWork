@@ -1199,6 +1199,10 @@ test('buildTimesheet: задачи × дни, норма по графику, н
   assert.equal(r1.claudeMin, 240);
   assert.deepEqual(r1.notes['2026-12-14'], ['утро']);
   const d = Object.fromEntries(s.days.map((x) => [x.date, x]));
+  // карточки дня для вида «Список»: каждая запись отдельно, с пометкой Claude
+  assert.deepEqual(d['2026-12-14'].entries.map((e) => [e.key, e.summary, e.note, e.min, e.claude]),
+    [['NHQ-1', 'Первая', 'утро', 240, false], ['NHQ-1', 'Первая', '', 240, true]]);
+  assert.deepEqual(d['2026-12-19'].entries, []);
   assert.equal(d['2026-12-14'].missingMin, 0);
   assert.equal(d['2026-12-15'].missingMin, 180);
   assert.equal(d['2026-12-16'].overMin, 60);
