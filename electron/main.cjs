@@ -362,6 +362,7 @@ function registerIpc() {
     const read = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return {}; } };
     return require('./logic.cjs').modelCatalog(read(path.join(home, '.claude.json')), read(path.join(home, '.claude', 'settings.json')));
   });
+  handle('cc:skills', (id) => runner.skillList(id));
   handle('cc:attach', (sessionId, key, title) => runner.attachSession(sessionId, key, title));
   handle('dev:stop', (id) => runner.stop(id));
   // ответ на запрос разрешения агента: allow (один раз) / always (до конца запуска) / forever (и в ~/.claude/settings.json) / deny

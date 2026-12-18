@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('api', {
   ccSessions: call('cc:sessions'),
   ccModels: call('cc:models'),
   ccAttach: call('cc:attach'),
+  ccSkills: call('cc:skills'),
   openExternal: call('open:external'),
   testNotification: call('notify:test'),
   setTheme: call('theme:set'),
