@@ -1255,6 +1255,20 @@ test('разрешения агента: правило «до конца зап
   assert.equal(L.permissionAllowed([rule], 'Bash', { command: 'bash other.sh' }), true);
   assert.equal(L.permissionAllowed([rule], 'Bash', { command: 'rm -rf x' }), false);
   assert.equal(L.permissionAllowed([rule], 'Write', { file_path: 'a' }), false);
+  assert.equal(L.commandHead('$d = glab api "projects/x" | ConvertFrom-Json'), 'glab');
+  assert.equal(L.commandHead('& "C:/Program Files/Git/cmd/git.exe" log'), 'git');
+  const ps = L.permissionRule('PowerShell', { command: '$d = glab api "x" | ConvertFrom-Json; foreach ($t in $d) {}' });
+  assert.deepEqual(ps, { tool: 'PowerShell', head: 'glab', label: 'PowerShell(glab *)' });
+  assert.equal(L.permissionAllowed([ps], 'PowerShell', { command: 'glab mr list' }), true);
+  assert.equal(L.permissionAllowed([ps], 'PowerShell', { command: 'Remove-Item x' }), false);
+  assert.equal(L.permissionAllowed([ps], 'Bash', { command: 'glab mr list' }), false);
+  assert.equal(L.ruleScope('PowerShell(glab *)'), 'все команды PowerShell, которые начинаются с «glab»');
+  assert.equal(L.ruleScope('Bash(git:*)'), 'все команды Bash, которые начинаются с «git»');
+  assert.equal(L.ruleScope('mcp__srv__send'), 'любые вызовы инструмента mcp__srv__send');
+  const saved = L.rulesFromAllow(['PowerShell(glab *)', 'Bash(git:*)', 'Read', 'Bash(npm run test:*)', 'Bash(rm -rf *)']);
+  assert.deepEqual(saved.map((x) => x.label), ['PowerShell(glab *)', 'Bash(git:*)', 'Read']); // правила из нескольких слов оставляем Claude Code
+  assert.equal(L.permissionAllowed(saved, 'PowerShell', { command: '$d = glab api "x" | ConvertFrom-Json' }), true);
+  assert.equal(L.permissionAllowed(saved, 'PowerShell', { command: 'git push' }), false);
   const w = L.permissionRule('mcp__srv__send', { a: 1 });
   assert.equal(w.label, 'mcp__srv__send');
   assert.equal(L.permissionAllowed([w], 'mcp__srv__send', { a: 2 }), true);

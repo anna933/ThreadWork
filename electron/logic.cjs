@@ -1594,21 +1594,25 @@ function permissionMcpConfig({ execPath, script, url, token, runId, tag = '' }) 
   };
 }
 
-/** Первое слово команды без пути и .exe: «C:/Git/bin/bash.exe x.sh» → «bash». */
+/**
+ * Первое слово команды без пути и .exe: «C:/Git/bin/bash.exe x.sh» → «bash».
+ * Присваивание PowerShell и оператор вызова пропускаются: «$d = glab api …» → «glab», «& "C:/x/git.exe" log» → «git».
+ */
 function commandHead(cmd) {
-  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(String(cmd || ''));
+  const s = String(cmd || '').replace(/^\s*\$[\w:]+\s*=\s*/, '').replace(/^\s*&\s+/, '');
+  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(s);
   const w = m ? (m[1] || m[2] || m[3]) : '';
   return w.split(/[\\/]/).pop().replace(/\.exe$/i, '');
 }
 
 /**
- * Правило «разрешать такое до конца запуска»: Bash — по первому слову команды, остальные инструменты — по имени.
- * label — как правило выглядит в настройках Claude Code (permissions.allow).
+ * Правило «разрешать такое до конца запуска»: Bash и PowerShell — по первому слову команды, остальные инструменты — по имени.
+ * label — как правило выглядит в настройках Claude Code (permissions.allow); у PowerShell — формат «PowerShell(git *)», как в самом Claude Code.
  */
 function permissionRule(toolName, input = {}) {
-  if (toolName === 'Bash') {
+  if (toolName === 'Bash' || toolName === 'PowerShell') {
     const head = commandHead(input.command);
-    if (head) return { tool: 'Bash', head, label: `Bash(${head}:*)` };
+    if (head) return { tool: toolName, head, label: toolName === 'Bash' ? `Bash(${head}:*)` : `PowerShell(${head} *)` };
   }
   return { tool: toolName, head: '', label: toolName };
 }
@@ -1616,6 +1620,29 @@ function permissionRule(toolName, input = {}) {
 /** Подходит ли запрос под одно из правил запуска. */
 function permissionAllowed(rules, toolName, input = {}) {
   return (rules || []).some((r) => r.tool === toolName && (!r.head || commandHead(input.command) === r.head));
+}
+
+/**
+ * Правила из permissions.allow, которые ThreadWork понимает сам: «Bash(git:*)», «PowerShell(glab *)» (одно слово) и имя инструмента.
+ * Нужны, когда Claude Code всё же спрашивает про составную команду («$d = glab … | ConvertFrom-Json; foreach …»).
+ */
+function rulesFromAllow(list) {
+  const out = [];
+  for (const x of Array.isArray(list) ? list : []) {
+    const s = String(x || '');
+    const m = /^(Bash|PowerShell)\(([^\s:*()]+)(?::\*| \*)\)$/.exec(s);
+    if (m) out.push({ tool: m[1], head: m[2], label: s });
+    else if (/^[\w-]+$/.test(s)) out.push({ tool: s, head: '', label: s });
+  }
+  return out;
+}
+
+/** Что разрешит правило — для окна подтверждения. */
+function ruleScope(label) {
+  const m = /^(Bash|PowerShell)\((.+?)(?::\*| \*)\)$/.exec(String(label || ''));
+  if (m) return `все команды ${m[1]}, которые начинаются с «${m[2]}»`;
+  if (label === 'Bash' || label === 'PowerShell') return `любые команды ${label}`;
+  return `любые вызовы инструмента ${label}`;
 }
 
 /**
@@ -1667,7 +1694,7 @@ function describePermission(toolName, input = {}) {
 module.exports = {
   createKeyCache,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
-  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, isTaskFileEdit, permissionReply, describePermission,
+  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, ruleScope, rulesFromAllow, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,

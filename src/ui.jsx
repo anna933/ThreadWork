@@ -479,7 +479,7 @@ export function PermissionAsks({ run }) {
   const [why, setWhy] = React.useState({});
   if (!asks.length) return null;
   async function answer(a, decision) {
-    if (decision === 'forever' && !window.confirm(`Добавить правило ${a.rule} в permissions.allow файла ~/.claude/settings.json?\n\nClaude Code (и агенты ThreadWork, и твои обычные сессии) больше не будет спрашивать разрешение на всё, что под него подходит.`)) return;
+    if (decision === 'forever' && !window.confirm(`В ~/.claude/settings.json, в список permissions.allow, добавится строка:\n\n    "${a.rule}"\n\nЭто разрешит ${a.ruleScope || 'всё, что подходит под это правило'} — без вопросов, и агентам ThreadWork, и твоим обычным сессиям Claude Code. Убрать — удалить строку из файла.\n\nДобавить?`)) return;
     setBusy(a.id);
     try { await api.devPermission(run.id, a.id, decision, decision === 'deny' ? (why[a.id] || '') : ''); } catch (e) { alert(e.message); } finally { setBusy(''); }
   }
