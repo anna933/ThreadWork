@@ -604,6 +604,14 @@ function isAuthError(text) {
   return /OAuth (access )?token (has )?(expired|been revoked)|Failed to authenticate|Re-?authenticate to continue|Not logged in|Please run \/login|Invalid API key|API Error: 401\b/i.test(String(text || ''));
 }
 
+/** MR, над которыми работает задание запуска (ревью, замечания, конфликт): [{ ref, url }] без повторов, к уже известным. */
+function mrLinksOf(job, known = []) {
+  const out = [...(known || [])];
+  const mrs = [...(job?.mrs || []), job?.mr, ...(job?.items || []).map((x) => x?.mr)];
+  for (const m of mrs) if (m?.url && !out.some((x) => x.url === m.url)) out.push({ ref: m.ref || m.url, url: m.url });
+  return out;
+}
+
 function resolveWikiDir({ configured, reposDir, exists }) {
   const own = String(configured || '').trim().replace(/[\\/]+$/, '');
   if (own) return exists(joinPath(own, 'WIKI.md')) ? own : '';
@@ -1628,7 +1636,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,
