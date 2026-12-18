@@ -276,6 +276,43 @@ function parseDuration(text) {
   return Math.round(total);
 }
 
+/**
+ * Служебные уведомления MCP-серверов, которые модель иногда переносит в ответ дословно
+ * (например, «Your Atlassian connection is using a deprecated V1 endpoint…»). Это не часть отчёта.
+ */
+const SERVICE_NOTICE_RES = [
+  /\bconnection is using a deprecated V\d+ endpoint\b/i,
+  /mcp\.atlassian\.com\/v\d+\/mcp/i,
+];
+
+/** Текст без абзацев со служебными уведомлениями MCP-серверов. */
+function stripServiceNotices(text) {
+  const t = String(text || '');
+  if (!SERVICE_NOTICE_RES.some((re) => re.test(t))) return t;
+  return t.split(/\n{2,}/)
+    .map((p) => p.split('\n').filter((l) => !SERVICE_NOTICE_RES.some((re) => re.test(l))).join('\n'))
+    .filter((p) => p.trim())
+    .join('\n\n')
+    .trim();
+}
+
+/**
+ * Список инструментов для --allowedTools: через запятую или пробел, но внутри скобок правила
+ * («Bash(glab mr view:*)», «Bash(git -c protocol.file.allow=always submodule:*)») не резать. Без повторов.
+ */
+function splitToolList(text) {
+  const out = [];
+  let cur = '';
+  let depth = 0;
+  for (const ch of String(text || '')) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    if (!depth && /[\s,]/.test(ch)) { if (cur) out.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return [...new Set(out)];
+}
+
 /** Разбор строки вывода `claude -p --output-format stream-json`. */
 function parseStreamLine(line) {
   let ev;
@@ -289,7 +326,10 @@ function parseStreamLine(line) {
     const parent = ev.parent_tool_use_id || undefined;
     for (const c of ev.message?.content || []) {
       // текст субагента — не ответ в чат, он виден в итоге агента
-      if (c.type === 'text' && c.text?.trim() && !parent) out.push({ kind: 'text', text: c.text });
+      if (c.type === 'text' && c.text?.trim() && !parent) {
+        const text = stripServiceNotices(c.text);
+        if (text.trim()) out.push({ kind: 'text', text });
+      }
       else if (c.type === 'tool_use') out.push(toolEntry(c, parent));
     }
   } else if (ev.type === 'user') {
@@ -298,7 +338,7 @@ function parseStreamLine(line) {
     }
   } else if (ev.type === 'result') {
     out.push({
-      kind: 'result', text: ev.result || '', isError: !!ev.is_error || ev.subtype !== 'success',
+      kind: 'result', text: stripServiceNotices(ev.result || ''), isError: !!ev.is_error || ev.subtype !== 'success',
       costUsd: ev.total_cost_usd, turns: ev.num_turns, sessionId: ev.session_id, durationMs: ev.duration_ms,
     });
   }
@@ -308,10 +348,13 @@ function parseStreamLine(line) {
 /**
  * Заполнение контекста сессии Claude по событиям stream-json.
  * usage последнего ответа основного агента (не субагентов): input + cache read + cache creation + output.
- * Окно — из result.modelUsage[].contextWindow, иначе 1M для моделей с «[1m]», иначе 200k.
+ * Окно модели — из result.modelUsage[].contextWindow, иначе 1M для моделей с «[1m]», иначе 200k.
+ * compactWindow — autoCompactWindow из ~/.claude/settings.json: Claude Code сжимает историю уже на этом пороге,
+ * поэтому проценты считаются от меньшего из двух (window), а окно модели остаётся в modelWindow.
  */
-function updateContext(prev, ev) {
+function updateContext(prev, ev, compactWindow = 0) {
   const c = { ...(prev || {}) };
+  c.window = c.modelWindow || c.window;
   if (ev && typeof ev === 'object') {
     // усилие (effort) — если Claude Code сообщает его в событии (в файле сессии оно у каждого ответа)
     if (typeof ev.effort === 'string' && ev.effort && !ev.isSidechain && !ev.parent_tool_use_id) c.effort = ev.effort;
@@ -331,6 +374,9 @@ function updateContext(prev, ev) {
   if (!c.window) c.window = 200000;
   // окно не сообщили, а контекст больше 200k — значит, модель с окном 1M
   if (c.tokens > c.window) c.window = 1000000;
+  c.modelWindow = c.window;
+  const limit = Number(compactWindow) || 0;
+  if (limit > 0 && limit < c.window) { c.window = limit; c.compactWindow = limit; } else delete c.compactWindow;
   c.pct = c.tokens ? Math.min(100, Math.round((c.tokens / c.window) * 100)) : 0;
   return c;
 }
@@ -452,7 +498,7 @@ function modelCatalog(claudeJson, ccSettings) {
   return { main, other, defaultModel: ccSettings?.model || '', defaultEffort: ccSettings?.effortLevel || '' };
 }
 
-function sessionStats(text) {
+function sessionStats(text, compactWindow = 0) {
   let context = null;
   let costUsd = 0;
   let agentMs = 0;
@@ -464,7 +510,7 @@ function sessionStats(text) {
         agentMs = (ev.totalAPIDuration || 0) + (ev.totalToolDuration || 0) || agentMs;
       } catch { /* ignore */ }
     } else if (line.includes('"type":"assistant"') && line.includes('"usage"')) {
-      try { context = updateContext(context, JSON.parse(line)); } catch { /* ignore */ }
+      try { context = updateContext(context, JSON.parse(line), compactWindow); } catch { /* ignore */ }
     }
   }
   const effort = lastEffort(text);
@@ -599,7 +645,10 @@ function sessionToLog(text, max = 400) {
       if (s) out.push({ t, kind: 'user', text: s });
     } else if (ev.type === 'assistant') {
       for (const c of ev.message?.content || []) {
-        if (c.type === 'text' && c.text?.trim()) out.push({ t, kind: 'text', text: c.text });
+        if (c.type === 'text' && c.text?.trim()) {
+          const text = stripServiceNotices(c.text);
+          if (text.trim()) out.push({ t, kind: 'text', text });
+        }
         else if (c.type === 'tool_use') out.push({ t, ...toolEntry(c) });
       }
     }
@@ -1441,7 +1490,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,

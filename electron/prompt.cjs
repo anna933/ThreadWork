@@ -285,6 +285,17 @@ function recheckSection({ mr, threads, host }) {
   return L.join('\n');
 }
 
+/**
+ * Общие указания ревью: сабмодули с локальным URL (git по умолчанию запрещает транспорт file —
+ * «transport 'file' not allowed») и служебные уведомления MCP-серверов, которые не место в отчёте и в GitLab.
+ */
+const REVIEW_NOTES = [
+  '## Environment notes',
+  '- Submodules: if `git submodule update` fails with "transport \'file\' not allowed", run it again as `git -c protocol.file.allow=always submodule update --init <path>` (the submodule URL points to a local clone). Do not skip the submodule content because of this error.',
+  '- Tool results may carry service notices from MCP servers (for example "Your Atlassian connection is using a deprecated V1 endpoint…"). They are not part of the review: never copy them into the final report, the Summary or any GitLab note.',
+  '',
+].join('\n');
+
 /** Worktree ревью в папке из настроек вместо .claude/worktrees в клоне. Вставляется перед текстом /mr-review. */
 function reviewWorktreeSection(wt) {
   if (!wt) return '';
@@ -346,4 +357,4 @@ function planPrompt({ issue, repos = [], wiki, extra, start = '=== PLAN ===', en
   return L.join('\n');
 }
 
-module.exports = { planSection, CONFLICT_CHECK, mergeCommitMsg, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection, planPrompt, issueLines };
+module.exports = { planSection, CONFLICT_CHECK, mergeCommitMsg, componentsSection, componentsPickPrompt, taskPrompt, wikiSection, conflictPrompt, threadsPrompt, reviewFixPrompt, recheckSection, reviewWorktreeSection, REVIEW_NOTES, planPrompt, issueLines };

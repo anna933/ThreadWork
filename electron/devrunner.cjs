@@ -8,7 +8,7 @@ const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError } = require('./logic.cjs');
-const { parseStreamLine, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
 const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
@@ -75,7 +75,7 @@ const REVIEW_ASK_SYSTEM_PROMPT = [
   'Never switch the branch of the main working tree. Report in Russian.',
 ].join(' ');
 
-const REVIEW_TOOLS = 'Bash(glab mr view:*),Bash(glab api:*),Bash(glab mr note:*),Bash(git fetch:*),Bash(git worktree:*),Bash(git remote:*),Bash(git submodule:*),Bash(git checkout --detach:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(git log:*),Bash(jq:*),Bash(grep:*),Bash(cd:*),Read,Grep,Glob,' + JIRA_READ_TOOLS.replace(/ /g, ',');
+const REVIEW_TOOLS = 'Bash(glab mr view:*),Bash(glab api:*),Bash(glab mr note:*),Bash(git fetch:*),Bash(git worktree:*),Bash(git remote:*),Bash(git submodule:*),Bash(git -c protocol.file.allow=always submodule:*),Bash(git checkout --detach:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(git log:*),Bash(jq:*),Bash(grep:*),Bash(cd:*),Read,Grep,Glob,' + JIRA_READ_TOOLS.replace(/ /g, ',');
 
 // записей лога: у каждого инструмента теперь и вызов, и результат (обрезанный) — запас вдвое больше прежнего
 const MAX_LOG = 2500;
@@ -144,7 +144,7 @@ class DevRunner extends EventEmitter {
       // подключённые раньше сессии: контекст, стоимость и время берём из файла сессии, если их ещё нет
       if (r.imported?.file && !r.context && fs.existsSync(r.imported.file)) {
         try {
-          const st = sessionStats(fs.readFileSync(r.imported.file, 'utf8'));
+          const st = sessionStats(fs.readFileSync(r.imported.file, 'utf8'), ccSettings().autoCompactWindow);
           if (st.context) r.context = { ...st.context, tag: '', at: Date.now() };
           if (!r.costUsd) r.costUsd = st.costUsd;
           if (!r.agentMs) r.agentMs = st.agentMs;
@@ -528,6 +528,7 @@ class DevRunner extends EventEmitter {
       mr.iid ? `Round numbering: this is review round ${rounds + 1} of THIS reviewer on this MR (ThreadWork counts only this reviewer's own "mr-review Summary" notes; other reviewers and bots do not count). If the Summary note mentions a round, write exactly "round ${rounds + 1}".` : '',
       recheck,
       prompts.reviewWorktreeSection(worktree),
+      prompts.REVIEW_NOTES,
       body,
     ].join('\n');
     return {
@@ -604,7 +605,7 @@ class DevRunner extends EventEmitter {
     r.status = 'done';
     r.log = sessionToLog(text, MAX_LOG - 1);
     // сведения о сессии до подключения: контекст, стоимость, время агента
-    const st = sessionStats(text);
+    const st = sessionStats(text, ccSettings().autoCompactWindow);
     if (st.context) r.context = { ...st.context, tag: '', at: Date.now() };
     r.costUsd = st.costUsd;
     r.agentMs = st.agentMs;
@@ -1093,7 +1094,7 @@ class DevRunner extends EventEmitter {
     const mode = opts.permissionMode ?? dev.permissionMode ?? 'acceptEdits';
     const args = ['-p', '--output-format', 'stream-json', '--verbose', ...permissionArgs(mode)];
     // разработке (не ревью) добавляем сборку и тесты .NET из skill — даже если в настройках сохранён старый список
-    const tools = [...new Set(String(opts.allowedTools ?? `${dev.allowedTools || ''} ${DEV_EXTRA_TOOLS}`).split(/[\s,]+/).filter(Boolean))];
+    const tools = splitToolList(opts.allowedTools ?? `${dev.allowedTools || ''} ${DEV_EXTRA_TOOLS}`);
     if (tools.length) args.push('--allowedTools', tools.join(','));
     // модель: явная (ревью) → выбранная анализом для этой задачи (и все продолжения её сессии) → общая из настроек
     const model = opts.model ?? (r.model || dev.model);
@@ -1151,7 +1152,7 @@ class DevRunner extends EventEmitter {
             clock.onEvent(ev);
             // заполнение контекста — одной сессии (у параллельного ревью их несколько: считаем первую)
             if (!tag || !r.context?.tag || r.context.tag === tag) {
-              r.context = { ...updateContext(r.context, ev), tag, at: Date.now() };
+              r.context = { ...updateContext(r.context, ev, ccSettings().autoCompactWindow), tag, at: Date.now() };
               if (!r.context.effort && r.context.model) r.context.effort = effort || effortFor(ccSettings(), r.context.model, process.env);
             }
             // агенты сессии (субагенты Claude): кто сейчас работает и сколько уже закончили

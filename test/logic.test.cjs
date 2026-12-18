@@ -583,6 +583,46 @@ test('updateContext: заполнение контекста по usage осно
   assert.equal(L.updateContext(null, { type: 'system', subtype: 'init', model: 'opus[1m]' }).window, 1000000);
 });
 
+test('updateContext: проценты от порога autoCompactWindow, если он меньше окна модели', () => {
+  let c = L.updateContext(null, { type: 'system', subtype: 'init', model: 'opus[1m]' }, 200000);
+  assert.equal(c.modelWindow, 1000000);
+  assert.equal(c.window, 200000);
+  assert.equal(c.compactWindow, 200000);
+  c = L.updateContext(c, { type: 'assistant', message: { usage: { input_tokens: 151000 } } }, 200000);
+  assert.equal(c.pct, 76);
+  // без порога — снова от окна модели (а не от прошлого урезанного window)
+  c = L.updateContext(c, { type: 'assistant', message: { usage: { input_tokens: 151000 } } });
+  assert.equal(c.window, 1000000);
+  assert.equal(c.pct, 15);
+  assert.equal(c.compactWindow, undefined);
+  // порог больше окна модели — ничего не меняет
+  assert.equal(L.updateContext(null, { type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, 500000).window, 200000);
+  const st = L.sessionStats(JSON.stringify({ type: 'assistant', message: { model: 'opus[1m]', usage: { input_tokens: 300000 } } }), 400000);
+  assert.equal(st.context.window, 400000);
+  assert.equal(st.context.pct, 75);
+});
+
+test('stripServiceNotices: служебные уведомления MCP не попадают в отчёт', () => {
+  const notice = 'Your Atlassian connection is using a deprecated V1 endpoint. If you use the official Atlassian connector, remove it and add it again. If you configured a custom connector, update or recreate it using https://mcp.atlassian.com/v2/mcp, then authorize the connection.';
+  const text = `Ссылки: https://git.netevia.dev/hq/hq/-/merge_requests/1016\n\n${notice}`;
+  assert.equal(L.stripServiceNotices(text), 'Ссылки: https://git.netevia.dev/hq/hq/-/merge_requests/1016');
+  assert.equal(L.stripServiceNotices('обычный текст\n\nвторой абзац'), 'обычный текст\n\nвторой абзац');
+  const res = L.parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', result: `Итог\n\n${notice}` }));
+  assert.equal(res[0].text, 'Итог');
+  assert.deepEqual(L.parseStreamLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: notice }] } })), []);
+});
+
+test('splitToolList: правила с пробелами внутри скобок не режутся', () => {
+  assert.deepEqual(L.splitToolList('Bash(glab mr view:*),Bash(git -c protocol.file.allow=always submodule:*), Read Grep,Read'),
+    ['Bash(glab mr view:*)', 'Bash(git -c protocol.file.allow=always submodule:*)', 'Read', 'Grep']);
+  assert.deepEqual(L.splitToolList(''), []);
+});
+
+test('REVIEW_NOTES: сабмодули с file-транспортом и запрет служебных уведомлений', () => {
+  assert.match(P.REVIEW_NOTES, /git -c protocol\.file\.allow=always submodule update --init/);
+  assert.match(P.REVIEW_NOTES, /deprecated V1 endpoint/);
+});
+
 test('sessionMeta / sessionIssueKey / sessionToLog: файл сессии Claude Code', () => {
   const text = [
     JSON.stringify({ type: 'queue-operation' }),
