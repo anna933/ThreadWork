@@ -1619,6 +1619,18 @@ function permissionAllowed(rules, toolName, input = {}) {
 }
 
 /**
+ * Правило «навсегда»: добавить label в permissions.allow настроек Claude Code (~/.claude/settings.json).
+ * Остальные ключи и правила сохраняются. Уже есть — null (писать файл не нужно).
+ */
+function withAllowRule(settings, label) {
+  const s = settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {};
+  const perms = s.permissions && typeof s.permissions === 'object' ? s.permissions : {};
+  const allow = Array.isArray(perms.allow) ? perms.allow : [];
+  if (!label || allow.includes(label)) return null;
+  return { ...s, permissions: { ...perms, allow: [...allow, label] } };
+}
+
+/**
  * Правка файла задачи процесса (/task-fetch, /task-next) — <worktree>/.claude/tasks/… внутри папок запуска.
  * Claude Code спрашивает о любой правке в .claude/, но файл задачи агент ведёт сам, поэтому ThreadWork разрешает его без вопроса.
  * Остальное в .claude/ (settings, hooks, commands) и .claude/tasks чужих папок по-прежнему спрашивается.
@@ -1636,7 +1648,7 @@ function isTaskFileEdit(toolName, input = {}, roots = []) {
 
 /** Ответ MCP-инструменту разрешений: allow с исходными параметрами или deny с причиной для Claude. */
 function permissionReply(decision, input = {}, message = '') {
-  if (decision === 'allow' || decision === 'always') return { behavior: 'allow', updatedInput: input || {} };
+  if (decision === 'allow' || decision === 'always' || decision === 'forever') return { behavior: 'allow', updatedInput: input || {} };
   const why = String(message || '').trim();
   return { behavior: 'deny', message: why ? `The user denied this action in ThreadWork: ${why}` : 'The user denied this action in ThreadWork.' };
 }
@@ -1655,7 +1667,7 @@ function describePermission(toolName, input = {}) {
 module.exports = {
   createKeyCache,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
-  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission,
+  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,

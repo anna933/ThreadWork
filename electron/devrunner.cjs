@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { isAuthError, mrLinksOf } = require('./logic.cjs');
+const { isAuthError, mrLinksOf, withAllowRule } = require('./logic.cjs');
 const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
@@ -1320,7 +1320,24 @@ class DevRunner extends EventEmitter {
     return new Promise((resolve) => this.permWaiters.set(id, { resolve, input, runId, toolName }));
   }
 
-  /** Ответ человека: allow — один раз, always — и дальше в этом запуске (по правилу), deny — отказ с причиной для Claude. */
+  /**
+   * Правило «навсегда» — в permissions.allow файла ~/.claude/settings.json (его читают и агенты, и обычный Claude Code).
+   * Файл не разбирается — не трогаем, чтобы не затереть настройки.
+   */
+  persistAllowRule(label) {
+    const file = path.join(require('os').homedir(), '.claude', 'settings.json');
+    let cur = {};
+    if (fs.existsSync(file)) cur = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    const next = withAllowRule(cur, label);
+    if (!next) return false;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.threadwork.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+    fs.renameSync(tmp, file);
+    return true;
+  }
+
+  /** Ответ человека: allow — один раз, always — и дальше в этом запуске (по правилу), forever — ещё и в settings.json, deny — отказ с причиной для Claude. */
   decidePermission(runId, askId, decision, message = '') {
     const r = this.runs.get(runId);
     const ask = (r?.permissionAsks || []).find((a) => a.id === askId);
@@ -1328,13 +1345,21 @@ class DevRunner extends EventEmitter {
     const w = this.permWaiters.get(askId);
     if (ask.state !== 'ask' || !w) { if (ask.state === 'ask') { ask.state = 'expired'; this.touch(r); } throw new Error('Claude этот запрос уже не ждёт'); }
     this.permWaiters.delete(askId);
-    ask.state = decision === 'deny' ? 'denied' : decision === 'always' ? 'always' : 'allowed';
+    ask.state = decision === 'deny' ? 'denied' : decision === 'always' || decision === 'forever' ? 'always' : 'allowed';
     if (message) ask.message = String(message).slice(0, 1000);
-    if (decision === 'always') {
+    if (decision === 'forever') {
+      try {
+        const added = this.persistAllowRule(ask.rule);
+        this.log(r, { kind: 'info', text: added ? `📌 Правило ${ask.rule} добавлено в permissions.allow (~/.claude/settings.json)` : `📌 Правило ${ask.rule} уже есть в permissions.allow` });
+      } catch (e) {
+        this.log(r, { kind: 'error', text: `Не удалось записать правило ${ask.rule} в ~/.claude/settings.json: ${e.message}. Разрешено до конца запуска.` });
+      }
+    }
+    if (decision === 'always' || decision === 'forever') {
       const rule = permissionRule(w.toolName, w.input);
       if (!permissionAllowed(r.permAllow, w.toolName, w.input)) r.permAllow = [...(r.permAllow || []), rule];
     }
-    this.log(r, { kind: 'info', text: `${decision === 'deny' ? '⛔ Отказано' : '✅ Разрешено'}${decision === 'always' ? ` (и дальше в этом запуске: ${ask.rule})` : ''}: ${ask.title}${message ? ' — ' + message : ''}` });
+    this.log(r, { kind: 'info', text: `${decision === 'deny' ? '⛔ Отказано' : '✅ Разрешено'}${decision === 'always' ? ` (и дальше в этом запуске: ${ask.rule})` : decision === 'forever' ? ` (навсегда: ${ask.rule})` : ''}: ${ask.title}${message ? ' — ' + message : ''}` });
     w.resolve(permissionReply(decision, w.input, message));
     return true;
   }

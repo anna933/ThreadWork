@@ -470,6 +470,7 @@ export function ApprovalAsks({ run, compact = false }) {
 /**
  * Запросы разрешений агента (claude -p): действие не разрешено правилами Claude Code, агент ждёт ответа здесь.
  * «Разрешить» — один раз; «…до конца запуска» — такие же действия дальше без вопросов (Bash — по первому слову команды);
+ * «…навсегда» — то же правило ещё и в permissions.allow файла ~/.claude/settings.json (после подтверждения);
  * «Отказать» — Claude получит отказ и причину, если её написать.
  */
 export function PermissionAsks({ run }) {
@@ -478,6 +479,7 @@ export function PermissionAsks({ run }) {
   const [why, setWhy] = React.useState({});
   if (!asks.length) return null;
   async function answer(a, decision) {
+    if (decision === 'forever' && !window.confirm(`Добавить правило ${a.rule} в permissions.allow файла ~/.claude/settings.json?\n\nClaude Code (и агенты ThreadWork, и твои обычные сессии) больше не будет спрашивать разрешение на всё, что под него подходит.`)) return;
     setBusy(a.id);
     try { await api.devPermission(run.id, a.id, decision, decision === 'deny' ? (why[a.id] || '') : ''); } catch (e) { alert(e.message); } finally { setBusy(''); }
   }
@@ -494,9 +496,10 @@ export function PermissionAsks({ run }) {
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
           <button className="small primary" disabled={busy === a.id} onClick={() => answer(a, 'allow')}>Разрешить</button>
           <button className="small" disabled={busy === a.id} title={`Дальше в этом запуске разрешать без вопросов всё, что подходит под ${a.rule}`} onClick={() => answer(a, 'always')}>Разрешать {a.rule} до конца запуска</button>
+          <button className="small" disabled={busy === a.id} title={`Добавить ${a.rule} в permissions.allow файла ~/.claude/settings.json — больше не спрашивать ни в каких запусках`} onClick={() => answer(a, 'forever')}>Разрешить {a.rule} навсегда</button>
           <button className="small" disabled={busy === a.id} onClick={() => answer(a, 'deny')}>Отказать</button>
         </div>
-        <div className="xs muted" style={{ marginTop: 6 }}>Чтобы не спрашивало никогда, добавь правило в permissions.allow файла ~/.claude/settings.json — агенты берут разрешения оттуда.</div>
+        <div className="xs muted" style={{ marginTop: 6 }}>«Навсегда» записывает правило в permissions.allow файла ~/.claude/settings.json — оттуда разрешения берут агенты и обычный Claude Code. Убрать правило можно там же.</div>
       </div>
     </div>
   ));
