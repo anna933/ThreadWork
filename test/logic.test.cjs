@@ -1262,6 +1262,12 @@ test('разрешения агента: правило «до конца зап
 
   assert.deepEqual(L.permissionReply('allow', { command: 'ls' }), { behavior: 'allow', updatedInput: { command: 'ls' } });
   assert.deepEqual(L.permissionReply('always', null), { behavior: 'allow', updatedInput: {} });
+  assert.equal(L.permissionReply('forever', { a: 1 }).behavior, 'allow');
+  const st = { model: 'opus', permissions: { allow: ['Read'], deny: ['X'] } };
+  assert.deepEqual(L.withAllowRule(st, 'Bash(git:*)'), { model: 'opus', permissions: { allow: ['Read', 'Bash(git:*)'], deny: ['X'] } });
+  assert.deepEqual(st.permissions.allow, ['Read']); // исходник не меняется
+  assert.equal(L.withAllowRule(st, 'Read'), null); // уже есть — не писать
+  assert.deepEqual(L.withAllowRule({}, 'PowerShell'), { permissions: { allow: ['PowerShell'] } });
   assert.equal(L.permissionReply('deny', {}).behavior, 'deny');
   assert.match(L.permissionReply('deny', {}, 'не сейчас').message, /не сейчас/);
 
