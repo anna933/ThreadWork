@@ -175,4 +175,9 @@ function addComment(key, body) {
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}/comment`, { method: 'POST', body: { body } });
 }
 
-module.exports = { addComment, projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };
+/** Заменить текст комментария (свой комментарий ThreadWork с планом). */
+function updateComment(key, id, body) {
+  return request(`/rest/api/2/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(id)}`, { method: 'PUT', body: { body } });
+}
+
+module.exports = { addComment, updateComment, projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };

@@ -236,7 +236,7 @@ function PlanButton({ i, run, go, small }) {
   }
   async function start(e) {
     e?.stopPropagation();
-    if (run?.planAsk?.state === 'published' && !confirm(`План ${i.key} уже опубликован в Jira. Составить новый? Опубликованный комментарий останется.`)) return;
+    if (run?.planAsk?.state === 'published' && !confirm(`План ${i.key} уже опубликован в Jira. Составить новый? Готовый план можно будет опубликовать вместо старого комментария или новым комментарием.`)) return;
     setBusy(true);
     let s;
     try { s = await api.devSuggestPlanLine(i.key); } catch (err) { s = null; console.warn(err); }
