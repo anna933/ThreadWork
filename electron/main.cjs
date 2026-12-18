@@ -344,7 +344,7 @@ function registerIpc() {
   handle('cc:attach', (sessionId, key, title) => runner.attachSession(sessionId, key, title));
   handle('dev:stop', (id) => runner.stop(id));
   // ответ на запрос разрешения агента: allow (один раз) / always (до конца запуска) / forever (и в ~/.claude/settings.json) / deny
-  handle('dev:permission', (id, askId, decision, message) => { const res = runner.decidePermission(id, askId, decision, message); updateBadge(); return res; });
+  handle('dev:permission', (id, askId, decision, message, rule) => { const res = runner.decidePermission(id, askId, decision, message, rule); updateBadge(); return res; });
   handle('dev:diff', (id) => runner.diff(id));
   handle('dev:terminal', (id) => runner.openTerminal(id));
   handle('claude:login', () => runner.openLogin());
