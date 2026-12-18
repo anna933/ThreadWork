@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { isAuthError, mrLinksOf, withAllowRule } = require('./logic.cjs');
+const { isAuthError, mrLinksOf, withAllowRule, ruleScope, rulesFromAllow } = require('./logic.cjs');
 const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
@@ -1312,12 +1312,26 @@ class DevRunner extends EventEmitter {
       this.log(r, { kind: 'info', text: `🔓 Разрешено правилом запуска: ${describePermission(toolName, input).detail.slice(0, 200) || toolName}` });
       return Promise.resolve(permissionReply('allow', input));
     }
+    const saved = rulesFromAllow(this.savedAllow());
+    if (permissionAllowed(saved, toolName, input)) {
+      const rule = saved.find((x) => permissionAllowed([x], toolName, input));
+      this.log(r, { kind: 'info', text: `🔓 Разрешено правилом ${rule.label} из ~/.claude/settings.json: ${describePermission(toolName, input).detail.slice(0, 200) || toolName}` });
+      return Promise.resolve(permissionReply('allow', input));
+    }
     const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const ask = { id, tag, toolName, toolUseId, ...describePermission(toolName, input), rule: permissionRule(toolName, input).label, at: Date.now(), state: 'ask' };
+    const ask = { id, tag, toolName, toolUseId, ...describePermission(toolName, input), rule: permissionRule(toolName, input).label, ruleScope: ruleScope(permissionRule(toolName, input).label), at: Date.now(), state: 'ask' };
     r.permissionAsks = [...(r.permissionAsks || []).slice(-19), ask];
     this.log(r, { kind: 'info', text: `🔐 ${tag ? `[${tag}] ` : ''}Claude просит разрешение: ${ask.title}${ask.detail ? ' — ' + ask.detail.split('\n')[0].slice(0, 200) : ''}` });
     this.emit('permission', r, ask);
     return new Promise((resolve) => this.permWaiters.set(id, { resolve, input, runId, toolName }));
+  }
+
+  /** permissions.allow из ~/.claude/settings.json; файла нет или он не разбирается — пусто. */
+  savedAllow() {
+    try {
+      const file = path.join(require('os').homedir(), '.claude', 'settings.json');
+      return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))?.permissions?.allow || [];
+    } catch { return []; }
   }
 
   /**
