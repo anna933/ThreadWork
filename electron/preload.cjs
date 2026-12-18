@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('api', {
   devDecideFindings: call('dev:decideFindings'),
   devContinue: call('dev:continue'),
   devStop: call('dev:stop'),
+  devPermission: call('dev:permission'),
   devDiff: call('dev:diff'),
   devTerminal: call('dev:terminal'),
   claudeLogin: call('claude:login'),

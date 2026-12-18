@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings, PlanAsk, pendingPlan } from './ui.jsx';
+import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings, PlanAsk, pendingPlan, PermissionAsks, pendingPermissions } from './ui.jsx';
 import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
@@ -154,7 +154,7 @@ function AttachSession({ onClose, onDone }) {
 
 /** «Не мои» — ревью MR коллег; всё остальное (мои задачи, саморевью, подключённые сессии) — «Мои». */
 const isOthers = (r) => r.line === 'review' && !r.self;
-const needsMe = (r) => r.needsAnswer || pendingFindings(r).length > 0 || pendingAsks(r).length > 0 || pendingPlan(r);
+const needsMe = (r) => r.needsAnswer || pendingPermissions(r).length > 0 || pendingFindings(r).length > 0 || pendingAsks(r).length > 0 || pendingPlan(r);
 const lineLabel = (r) => (r.line === 'review' ? 'ревью' : r.line === 'plan' ? 'план' : r.imported ? 'Claude Code' : r.line);
 
 export default function Dev({ runs, focus, seen, markSeen }) {
@@ -200,7 +200,8 @@ export default function Dev({ runs, focus, seen, markSeen }) {
             <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''} ${unread(r) ? 'unread' : ''}`} onClick={() => setSel(r.id)}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>{unread(r) && <span className="newdot" title="Новый ответ Claude — чат ещё не открыт" />}<span className="key">{r.key}</span> <span className="faint xs">{lineLabel(r)}</span></span>
-                {r.needsAnswer ? <Chip tone="bad">❓ ждёт ответа</Chip>
+                {pendingPermissions(r).length ? <Chip tone="bad">🔐 разрешение?</Chip>
+                  : r.needsAnswer ? <Chip tone="bad">❓ ждёт ответа</Chip>
                   : pendingFindings(r).length ? <Chip tone="bad">❓ замечания: решить</Chip>
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
                   : pendingPlan(r) ? <Chip tone="ok">📝 план: в Jira?</Chip>
@@ -231,7 +232,7 @@ function RunDetail({ run }) {
 
   // Лог подгружаем при изменении записи (update приходит без лога)
   useEffect(() => { api.devLog(run.id).then(setLog); }, [run.id, run.logSize, run.updatedAt]);
-  useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingAsks(run).length, pendingFindings(run).length, run.planAsk?.state, active]);
+  useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingPermissions(run).length, pendingAsks(run).length, pendingFindings(run).length, run.planAsk?.state, active]);
   const { chat, turnStart } = timeChat(buildChat(log), { open: active });
   const live = active ? liveStatus(log) : null;
   // живой счётчик идущего хода
@@ -337,6 +338,7 @@ function RunDetail({ run }) {
             </div>
           </div>
         )}
+        <PermissionAsks run={run} />
         <FindingsAsks run={run} />
         <ApprovalAsks run={run} />
         {!active && <PlanAsk run={run} />}

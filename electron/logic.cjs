@@ -1434,9 +1434,74 @@ function createKeyCache(fetch, { fullMs = 15 * 60000, emptyMs = 5 * 60000, now =
   };
 }
 
+// ---------- Интерактивные разрешения агента ----------
+// claude -p не может показать окно «Разрешить?», поэтому неразрешённый правилами инструмент он отдаёт
+// MCP-инструменту из --permission-prompt-tool. Его поднимает приложение (electron/permmcp.cjs),
+// запрос показывается в чате запуска, Claude ждёт ответа человека.
+const PERM_SERVER = 'threadwork';
+const PERM_TOOL = 'approve';
+const PERM_TOOL_FULL = `mcp__${PERM_SERVER}__${PERM_TOOL}`;
+
+/** Конфиг для --mcp-config: MCP-сервер разрешений запускается тем же exe приложения в режиме Node. */
+function permissionMcpConfig({ execPath, script, url, token, runId, tag = '' }) {
+  return {
+    mcpServers: {
+      [PERM_SERVER]: {
+        type: 'stdio',
+        command: execPath,
+        args: [script],
+        env: { ELECTRON_RUN_AS_NODE: '1', TW_PERM_URL: url, TW_PERM_TOKEN: token, TW_RUN_ID: runId, TW_TAG: tag },
+      },
+    },
+  };
+}
+
+/** Первое слово команды без пути и .exe: «C:/Git/bin/bash.exe x.sh» → «bash». */
+function commandHead(cmd) {
+  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(String(cmd || ''));
+  const w = m ? (m[1] || m[2] || m[3]) : '';
+  return w.split(/[\\/]/).pop().replace(/\.exe$/i, '');
+}
+
+/**
+ * Правило «разрешать такое до конца запуска»: Bash — по первому слову команды, остальные инструменты — по имени.
+ * label — как правило выглядит в настройках Claude Code (permissions.allow).
+ */
+function permissionRule(toolName, input = {}) {
+  if (toolName === 'Bash') {
+    const head = commandHead(input.command);
+    if (head) return { tool: 'Bash', head, label: `Bash(${head}:*)` };
+  }
+  return { tool: toolName, head: '', label: toolName };
+}
+
+/** Подходит ли запрос под одно из правил запуска. */
+function permissionAllowed(rules, toolName, input = {}) {
+  return (rules || []).some((r) => r.tool === toolName && (!r.head || commandHead(input.command) === r.head));
+}
+
+/** Ответ MCP-инструменту разрешений: allow с исходными параметрами или deny с причиной для Claude. */
+function permissionReply(decision, input = {}, message = '') {
+  if (decision === 'allow' || decision === 'always') return { behavior: 'allow', updatedInput: input || {} };
+  const why = String(message || '').trim();
+  return { behavior: 'deny', message: why ? `The user denied this action in ThreadWork: ${why}` : 'The user denied this action in ThreadWork.' };
+}
+
+/** Что показать человеку: заголовок и подробности запроса. */
+function describePermission(toolName, input = {}) {
+  const mcp = mcpName(toolName);
+  const detail = toolName === 'Bash' ? String(input.command || '')
+    : input.file_path || input.notebook_path || input.url || input.path || input.pattern
+      || (Object.keys(input || {}).length ? JSON.stringify(input, null, 2) : '');
+  const title = mcp ? `${mcp.server}: ${humanize(mcp.tool)}`
+    : toolName === 'Bash' ? 'Команда' : { Edit: 'Правка файла', MultiEdit: 'Правка файла', Write: 'Запись файла', Read: 'Чтение файла', WebFetch: 'Загрузка страницы', WebSearch: 'Поиск в интернете' }[toolName] || toolName;
+  return { title, detail: clip(detail, 4000), description: input.description ? clip(input.description, 300) : '' };
+}
+
 module.exports = {
   createKeyCache,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
+  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, permissionReply, describePermission,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,

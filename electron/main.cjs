@@ -62,6 +62,7 @@ let lastWaiting = 0;
 function updateBadge() {
   if (!win || win.isDestroyed()) return;
   const waiting = runner.list().filter((r) => r.needsAnswer || (r.approvalAsks || []).some((a) => a.state === 'ask')
+    || (r.permissionAsks || []).some((a) => a.state === 'ask')
     || (r.findingAsks || []).some((a) => a.state === 'ask') || r.planAsk?.state === 'ask').length;
   win.setOverlayIcon(waiting ? redDot() : null, waiting ? `Claude ждёт ответа: ${waiting}` : '');
   app.setBadgeCount(waiting); // macOS / Linux; на Windows — overlay выше
@@ -340,6 +341,8 @@ function registerIpc() {
   });
   handle('cc:attach', (sessionId, key, title) => runner.attachSession(sessionId, key, title));
   handle('dev:stop', (id) => runner.stop(id));
+  // ответ на запрос разрешения агента: allow (один раз) / always (до конца запуска) / deny
+  handle('dev:permission', (id, askId, decision, message) => { const res = runner.decidePermission(id, askId, decision, message); updateBadge(); return res; });
   handle('dev:diff', (id) => runner.diff(id));
   handle('dev:terminal', (id) => runner.openTerminal(id));
   handle('claude:login', () => runner.openLogin());
@@ -426,6 +429,11 @@ function start() {
   runner = new DevRunner();
   runner.on('update', (r) => { send('dev:update', r); updateBadge(); });
   runner.on('removed', (id) => send('dev:removed', id));
+  // агент ждёт разрешения — работа стоит, пока человек не ответит
+  runner.on('permission', (r, a) => {
+    notify(`Claude просит разрешение: ${r.key}`, `${a.title}${a.detail ? ': ' + a.detail.split('\n')[0].slice(0, 160) : ''}`, { tab: 'dev', id: r.id });
+    updateBadge();
+  });
   timelog.events.on('change', (l) => send('time', l));
   // Ревью: уведомление по каждому MR, если их несколько, и итог по задаче
   runner.on('reviewDone', (e) => {

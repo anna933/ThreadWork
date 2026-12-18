@@ -8,7 +8,8 @@ const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError } = require('./logic.cjs');
-const { parseStreamLine, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan } = require('./logic.cjs');
+const { parseStreamLine, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, permissionReply, describePermission } = require('./logic.cjs');
+const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
 // вложения из чата: не больше 10 файлов по 25 МБ за сообщение
@@ -138,8 +139,13 @@ class DevRunner extends EventEmitter {
     super();
     this.runs = new Map();
     this.procs = new Map();
+    this.permWaiters = new Map(); // id запроса разрешения → resolve ответа MCP-серверу
+    // запросы разрешений от агентов (claude -p не умеет спросить сам) — в чат запуска
+    this.brokerReady = startBroker((ask) => this.askPermission(ask)).catch((e) => { console.error('permission broker:', e); return null; });
     for (const r of store.getState('runs', [])) {
       if (ACTIVE.includes(r.status) || r.status === 'queued') r.status = 'interrupted';
+      // процесса, который ждал ответа, после перезапуска уже нет
+      for (const a of r.permissionAsks || []) if (a.state === 'ask') a.state = 'expired';
       r.pending = null;
       // подключённые раньше сессии: контекст, стоимость и время берём из файла сессии, если их ещё нет
       if (r.imported?.file && !r.context && fs.existsSync(r.imported.file)) {
@@ -1116,9 +1122,12 @@ class DevRunner extends EventEmitter {
     if (!resume && !opts.tag) r.context = null; // новая сессия — контекст с нуля
     if (!opts.tag || !r.agents) r.agents = { running: {}, finished: 0 };
     r.cwd = cwd; // для продолжения сессии и терминала: сессии Claude привязаны к папке
-    this.log(r, { kind: 'info', text: `Claude Code ${resume ? 'продолжает сессию' : 'стартует'} (${mode || 'режим разрешений как в Claude Code'})` });
+    return Promise.resolve(this.brokerReady).then((broker) => new Promise((resolve) => {
+      // неразрешённые правилами действия Claude не отклоняет молча, а спрашивает человека в чате запуска
+      const permFile = broker && mode !== 'bypassPermissions' ? this.permConfigFile(r, broker, opts.tag || '') : '';
+      if (permFile) args.push('--mcp-config', permFile, '--permission-prompt-tool', PERM_TOOL_FULL);
+      this.log(r, { kind: 'info', text: `Claude Code ${resume ? 'продолжает сессию' : 'стартует'} (${mode || 'режим разрешений как в Claude Code'}${permFile ? '; что не разрешено правилами — спросит здесь' : ''})` });
 
-    return new Promise((resolve) => {
       const child = isWin
         ? spawn([quoteCmdArg(dev.claudePath || 'claude'), ...args.map(quoteCmdArg)].join(' '), { cwd, shell: true, windowsHide: true })
         : spawn(dev.claudePath || 'claude', args, { cwd });
@@ -1196,9 +1205,76 @@ class DevRunner extends EventEmitter {
           if (opts.timeSink) opts.timeSink.push({ acc: clock.finish(), start: started, end: Date.now() });
           else timelog.addAll(r.key, clock.finish(), started);
         } catch { /* учёт времени не мешает работе */ }
+        // процесс закончился — его запросы разрешений больше никто не ждёт
+        this.expirePermissions(r, opts.tag || '');
         resolve({ result, code, errBuf, stopped: !!r.stopRequested });
       });
-    });
+    }));
+  }
+
+  /** Файл --mcp-config с MCP-сервером разрешений для этого запуска (и тега параллельного ревью). */
+  permConfigFile(r, broker, tag) {
+    try {
+      const dir = path.join(app.getPath('userData'), 'permissions');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, safeFileName(`${r.id}${tag ? '-' + tag : ''}.json`, 'run.json'));
+      // в установленном приложении скрипт лежит рядом с app.asar (asarUnpack) — Claude запускает его как обычный файл
+      const script = path.join(__dirname, 'permmcp.cjs').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+      const cfg = permissionMcpConfig({ execPath: process.execPath, script, url: broker.url, token: broker.token, runId: r.id, tag });
+      fs.writeFileSync(file, JSON.stringify(cfg, null, 2));
+      return file;
+    } catch (e) {
+      this.log(r, { kind: 'error', text: `Не удалось подключить запросы разрешений: ${e.message}` });
+      return '';
+    }
+  }
+
+  /** Запрос разрешения от агента: правило «до конца запуска» → сразу да, иначе карточка в чате и ожидание человека. */
+  askPermission({ runId, tag = '', toolName, input = {}, toolUseId = '' }) {
+    const r = this.runs.get(runId);
+    if (!r) return Promise.resolve(permissionReply('deny', input, 'the run is not found in ThreadWork'));
+    if (permissionAllowed(r.permAllow, toolName, input)) {
+      this.log(r, { kind: 'info', text: `🔓 Разрешено правилом запуска: ${describePermission(toolName, input).detail.slice(0, 200) || toolName}` });
+      return Promise.resolve(permissionReply('allow', input));
+    }
+    const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const ask = { id, tag, toolName, toolUseId, ...describePermission(toolName, input), rule: permissionRule(toolName, input).label, at: Date.now(), state: 'ask' };
+    r.permissionAsks = [...(r.permissionAsks || []).slice(-19), ask];
+    this.log(r, { kind: 'info', text: `🔐 ${tag ? `[${tag}] ` : ''}Claude просит разрешение: ${ask.title}${ask.detail ? ' — ' + ask.detail.split('\n')[0].slice(0, 200) : ''}` });
+    this.emit('permission', r, ask);
+    return new Promise((resolve) => this.permWaiters.set(id, { resolve, input, runId, toolName }));
+  }
+
+  /** Ответ человека: allow — один раз, always — и дальше в этом запуске (по правилу), deny — отказ с причиной для Claude. */
+  decidePermission(runId, askId, decision, message = '') {
+    const r = this.runs.get(runId);
+    const ask = (r?.permissionAsks || []).find((a) => a.id === askId);
+    if (!r || !ask) throw new Error('Запрос разрешения не найден');
+    const w = this.permWaiters.get(askId);
+    if (ask.state !== 'ask' || !w) { if (ask.state === 'ask') { ask.state = 'expired'; this.touch(r); } throw new Error('Claude этот запрос уже не ждёт'); }
+    this.permWaiters.delete(askId);
+    ask.state = decision === 'deny' ? 'denied' : decision === 'always' ? 'always' : 'allowed';
+    if (message) ask.message = String(message).slice(0, 1000);
+    if (decision === 'always') {
+      const rule = permissionRule(w.toolName, w.input);
+      if (!permissionAllowed(r.permAllow, w.toolName, w.input)) r.permAllow = [...(r.permAllow || []), rule];
+    }
+    this.log(r, { kind: 'info', text: `${decision === 'deny' ? '⛔ Отказано' : '✅ Разрешено'}${decision === 'always' ? ` (и дальше в этом запуске: ${ask.rule})` : ''}: ${ask.title}${message ? ' — ' + message : ''}` });
+    w.resolve(permissionReply(decision, w.input, message));
+    return true;
+  }
+
+  /** Процесс Claude закончился (или остановлен) — его открытые запросы закрываем отказом. */
+  expirePermissions(r, tag = '') {
+    let changed = false;
+    for (const a of r.permissionAsks || []) {
+      if (a.state !== 'ask' || (a.tag || '') !== tag) continue;
+      a.state = 'expired';
+      changed = true;
+      const w = this.permWaiters.get(a.id);
+      if (w) { this.permWaiters.delete(a.id); w.resolve(permissionReply('deny', w.input, 'the Claude process ended')); }
+    }
+    if (changed) this.touch(r);
   }
 
   async collectGitInfo(r) {

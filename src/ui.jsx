@@ -283,7 +283,8 @@ export function OpenAllMrsButton({ mrs }) {
 export const pendingAsks = (r) => (r?.approvalAsks || []).filter((a) => a.state === 'ask');
 export const pendingFindings = (r) => (r?.findingAsks || []).filter((a) => a.state === 'ask');
 export const pendingPlan = (r) => r?.planAsk?.state === 'ask';
-export const runWaits = (r) => !!r?.needsAnswer || pendingAsks(r).length > 0 || pendingFindings(r).length > 0 || pendingPlan(r);
+export const pendingPermissions = (r) => (r?.permissionAsks || []).filter((a) => a.state === 'ask');
+export const runWaits = (r) => !!r?.needsAnswer || pendingPermissions(r).length > 0 || pendingAsks(r).length > 0 || pendingFindings(r).length > 0 || pendingPlan(r);
 
 /**
  * Раунд 3+ ревью: новые замечания пришли мне на решение — отмечаю, какие публиковать.
@@ -433,6 +434,41 @@ export function ApprovalAsks({ run, compact = false }) {
       )}
     </>
   );
+}
+
+/**
+ * Запросы разрешений агента (claude -p): действие не разрешено правилами Claude Code, агент ждёт ответа здесь.
+ * «Разрешить» — один раз; «…до конца запуска» — такие же действия дальше без вопросов (Bash — по первому слову команды);
+ * «Отказать» — Claude получит отказ и причину, если её написать.
+ */
+export function PermissionAsks({ run }) {
+  const asks = pendingPermissions(run);
+  const [busy, setBusy] = React.useState('');
+  const [why, setWhy] = React.useState({});
+  if (!asks.length) return null;
+  async function answer(a, decision) {
+    setBusy(a.id);
+    try { await api.devPermission(run.id, a.id, decision, decision === 'deny' ? (why[a.id] || '') : ''); } catch (e) { alert(e.message); } finally { setBusy(''); }
+  }
+  return asks.map((a) => (
+    <div key={a.id} className="msg claude">
+      <div className="who">🔐 Claude просит разрешение{a.tag ? ` · ${a.tag}` : ''} — работа ждёт ответа</div>
+      <div className="bubble ask perm">
+        <div className="q">{a.title}</div>
+        {a.description && <div className="small muted">{a.description}</div>}
+        {a.detail && <pre className="perm-detail">{a.detail}</pre>}
+        <input className="perm-why" placeholder="Причина отказа для Claude (необязательно)" value={why[a.id] || ''}
+          onChange={(e) => setWhy((cur) => ({ ...cur, [a.id]: e.target.value }))}
+          onKeyDown={(e) => { if (e.key === 'Enter') answer(a, 'deny'); }} />
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+          <button className="small primary" disabled={busy === a.id} onClick={() => answer(a, 'allow')}>Разрешить</button>
+          <button className="small" disabled={busy === a.id} title={`Дальше в этом запуске разрешать без вопросов всё, что подходит под ${a.rule}`} onClick={() => answer(a, 'always')}>Разрешать {a.rule} до конца запуска</button>
+          <button className="small" disabled={busy === a.id} onClick={() => answer(a, 'deny')}>Отказать</button>
+        </div>
+        <div className="xs muted" style={{ marginTop: 6 }}>Чтобы не спрашивало никогда, добавь правило в permissions.allow файла ~/.claude/settings.json — агенты берут разрешения оттуда.</div>
+      </div>
+    </div>
+  ));
 }
 
 /** Нерешённые замечания ревьюеров к моим MR задачи, которые ждут моего ответа: люди, /mr-review и Duo. */

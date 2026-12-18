@@ -1186,3 +1186,67 @@ test('periodRange/shiftPeriod/fmtHM: неделя с понедельника, �
   assert.equal(shiftPeriod('month', '2027-01-15', -1), '2026-12-01');
   assert.deepEqual([fmtHM(45), fmtHM(420), fmtHM(440)], ['45м', '7ч', '7ч 20м']);
 });
+
+test('разрешения агента: правило «до конца запуска», ответ Claude, конфиг MCP', () => {
+  assert.equal(L.commandHead('bash C:/Users/O/.claude/skills/send-to-review/scripts/send.sh NHQ-1'), 'bash');
+  assert.equal(L.commandHead('"C:/Program Files/Git/bin/bash.exe" x.sh'), 'bash');
+  assert.equal(L.commandHead('  git push origin x'), 'git');
+  const rule = L.permissionRule('Bash', { command: 'bash a.sh' });
+  assert.deepEqual(rule, { tool: 'Bash', head: 'bash', label: 'Bash(bash:*)' });
+  assert.equal(L.permissionAllowed([rule], 'Bash', { command: 'bash other.sh' }), true);
+  assert.equal(L.permissionAllowed([rule], 'Bash', { command: 'rm -rf x' }), false);
+  assert.equal(L.permissionAllowed([rule], 'Write', { file_path: 'a' }), false);
+  const w = L.permissionRule('mcp__srv__send', { a: 1 });
+  assert.equal(w.label, 'mcp__srv__send');
+  assert.equal(L.permissionAllowed([w], 'mcp__srv__send', { a: 2 }), true);
+  assert.equal(L.permissionAllowed(undefined, 'Bash', { command: 'ls' }), false);
+
+  assert.deepEqual(L.permissionReply('allow', { command: 'ls' }), { behavior: 'allow', updatedInput: { command: 'ls' } });
+  assert.deepEqual(L.permissionReply('always', null), { behavior: 'allow', updatedInput: {} });
+  assert.equal(L.permissionReply('deny', {}).behavior, 'deny');
+  assert.match(L.permissionReply('deny', {}, 'не сейчас').message, /не сейчас/);
+
+  const d = L.describePermission('Bash', { command: 'bash x.sh', description: 'Send to review' });
+  assert.equal(d.title, 'Команда');
+  assert.equal(d.detail, 'bash x.sh');
+  assert.equal(d.description, 'Send to review');
+  assert.equal(L.describePermission('Write', { file_path: 'C:/a.txt', content: 'x' }).detail, 'C:/a.txt');
+
+  const cfg = L.permissionMcpConfig({ execPath: 'C:/TW/ThreadWork.exe', script: 'C:/TW/permmcp.cjs', url: 'http://127.0.0.1:1/ask', token: 't', runId: 'NHQ-1@hq' });
+  const srv = cfg.mcpServers.threadwork;
+  assert.equal(srv.command, 'C:/TW/ThreadWork.exe');
+  assert.equal(srv.env.ELECTRON_RUN_AS_NODE, '1');
+  assert.equal(srv.env.TW_RUN_ID, 'NHQ-1@hq');
+  assert.equal(L.PERM_TOOL_FULL, 'mcp__threadwork__approve');
+});
+
+test('MCP-сервер разрешений: initialize, tools/list и вызов через брокер', async () => {
+  const { spawn } = require('child_process');
+  const path = require('path');
+  const { startBroker } = require('../electron/permbroker.cjs');
+  const seen = [];
+  const b = await startBroker(async (ask) => { seen.push(ask); return L.permissionReply(ask.input.command === 'ok' ? 'allow' : 'deny', ask.input, 'нет'); });
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'electron', 'permmcp.cjs')], { env: { ...process.env, TW_PERM_URL: b.url, TW_PERM_TOKEN: b.token, TW_RUN_ID: 'R1', TW_TAG: 'T' } });
+  const replies = new Map();
+  let buf = '';
+  child.stdout.on('data', (c) => { buf += c; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); replies.get(m.id)?.(m); } });
+  const rpc = (id, method, params) => new Promise((res) => { replies.set(id, res); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  try {
+    const init = await rpc(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    assert.equal(init.result.protocolVersion, '2025-06-18');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const list = await rpc(2, 'tools/list', {});
+    assert.equal(list.result.tools[0].name, 'approve');
+    const yes = await rpc(3, 'tools/call', { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ok' }, tool_use_id: 'u1' } });
+    assert.deepEqual(JSON.parse(yes.result.content[0].text), { behavior: 'allow', updatedInput: { command: 'ok' } });
+    const no = await rpc(4, 'tools/call', { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'rm' } } });
+    assert.equal(JSON.parse(no.result.content[0].text).behavior, 'deny');
+    assert.deepEqual(seen[0], { runId: 'R1', tag: 'T', toolName: 'Bash', input: { command: 'ok' }, toolUseId: 'u1' });
+    // чужой токен — отказ
+    const r = await fetch(b.url, { method: 'POST', headers: { authorization: 'Bearer bad' }, body: '{}' });
+    assert.equal(r.status, 403);
+  } finally {
+    child.kill();
+    b.server.close();
+  }
+});

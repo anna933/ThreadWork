@@ -1,7 +1,7 @@
 {
   "name": "threadwork",
   "productName": "ThreadWork",
-  "version": "0.1.38",
+  "version": "0.1.41",
   "description": "ThreadWork",
   "main": "electron/main.cjs",
   "private": true,
@@ -27,6 +27,9 @@
       "build/icon.png",
       "skills/**",
       "package.json"
+    ],
+    "asarUnpack": [
+      "electron/permmcp.cjs"
     ],
     "win": {
       "target": "nsis",

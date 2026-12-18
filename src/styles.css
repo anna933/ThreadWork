@@ -195,6 +195,9 @@ li:hover > .copyline, p:hover > .copyline, .copyline:focus-visible, .copyline.do
 .bubble.ask .q { margin: 3px 0; font-weight: 600; }
 .bubble.err-bubble { border-color: var(--bad); }
 .bubble.ask.approve { border-color: var(--ok); background: var(--ok-bg); }
+.bubble.ask.perm { border-color: var(--warn); background: var(--warn-bg); }
+.perm-detail { margin: 6px 0; padding: 6px 8px; background: var(--bg); border-radius: 6px; white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; font-size: 12px; }
+.perm-why { width: 100%; margin-top: 4px; box-sizing: border-box; }
 .approve-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 3px 0; }
 .finding-row { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--border); cursor: pointer; }
 .finding-row:first-of-type { border-top: none; }
