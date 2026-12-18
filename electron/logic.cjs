@@ -1586,6 +1586,22 @@ function permissionAllowed(rules, toolName, input = {}) {
   return (rules || []).some((r) => r.tool === toolName && (!r.head || commandHead(input.command) === r.head));
 }
 
+/**
+ * Правка файла задачи процесса (/task-fetch, /task-next) — <worktree>/.claude/tasks/… внутри папок запуска.
+ * Claude Code спрашивает о любой правке в .claude/, но файл задачи агент ведёт сам, поэтому ThreadWork разрешает его без вопроса.
+ * Остальное в .claude/ (settings, hooks, commands) и .claude/tasks чужих папок по-прежнему спрашивается.
+ */
+const TASK_FILE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+function isTaskFileEdit(toolName, input = {}, roots = []) {
+  if (!TASK_FILE_TOOLS.includes(toolName)) return false;
+  const file = String((input && (input.file_path || input.notebook_path)) || '');
+  if (!file || !require('path').isAbsolute(file)) return false;
+  const x = require('path').resolve(file).replace(/[\\/]+/g, '/');
+  const i = x.toLowerCase().lastIndexOf('/.claude/tasks/');
+  if (i <= 0 || i + '/.claude/tasks/'.length >= x.length) return false;
+  return isUnder(x.slice(0, i), roots);
+}
+
 /** Ответ MCP-инструменту разрешений: allow с исходными параметрами или deny с причиной для Claude. */
 function permissionReply(decision, input = {}, message = '') {
   if (decision === 'allow' || decision === 'always') return { behavior: 'allow', updatedInput: input || {} };
@@ -1607,7 +1623,7 @@ function describePermission(toolName, input = {}) {
 module.exports = {
   createKeyCache,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
-  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, permissionReply, describePermission,
+  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,

@@ -8,7 +8,7 @@ const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError } = require('./logic.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -1180,6 +1180,8 @@ class DevRunner extends EventEmitter {
     const cwd = opts.cwd || r.cwd || r.dir;
     // worktree вне рабочей папки (внутри клона или ветка уже была открыта в другом месте) — открываем агенту доступ
     const outside = (r.repos || []).map((x) => x.worktree).filter((w) => w && !isUnder(w, [cwd]));
+    // папки этого запуска — в их .claude/tasks агент правит файл задачи без вопроса (isTaskFileEdit)
+    r.permRoots = [...new Set([...(r.permRoots || []), cwd, ...(r.repos || []).map((x) => x.worktree)].filter(Boolean))].slice(-20);
     // вики (hq-llm-wiki) — всем сессиям разработки этой задачи; ревью её не получает (у него свои addDirs и cwd)
     const wiki = r.line !== 'review' && r.wikiDir && fs.existsSync(r.wikiDir) ? [r.wikiDir] : [];
     for (const d of new Set([...(opts.addDirs || []), ...outside, ...wiki])) args.push('--add-dir', d);
@@ -1301,6 +1303,10 @@ class DevRunner extends EventEmitter {
   askPermission({ runId, tag = '', toolName, input = {}, toolUseId = '' }) {
     const r = this.runs.get(runId);
     if (!r) return Promise.resolve(permissionReply('deny', input, 'the run is not found in ThreadWork'));
+    if (isTaskFileEdit(toolName, input, r.permRoots || [r.cwd, r.dir])) {
+      this.log(r, { kind: 'info', text: `🔓 Файл задачи — без вопроса: ${describePermission(toolName, input).detail.slice(0, 200)}` });
+      return Promise.resolve(permissionReply('allow', input));
+    }
     if (permissionAllowed(r.permAllow, toolName, input)) {
       this.log(r, { kind: 'info', text: `🔓 Разрешено правилом запуска: ${describePermission(toolName, input).detail.slice(0, 200) || toolName}` });
       return Promise.resolve(permissionReply('allow', input));
