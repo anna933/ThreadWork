@@ -17,7 +17,7 @@ export function renderMd(text, opts = {}) {
     // блок кода (```powershell …): как есть, моноширинным, с кнопкой «копировать» — команды из ответа копируют целиком
     if (b.type === 'code') {
       flush();
-      out.push(<div key={idx} className="md-code"><pre><code>{b.text}</code></pre><CopyBtn text={b.text} /></div>);
+      out.push(<div key={idx} className={`md-code ${b.lang ? "has-lang" : ""}`}>{b.lang && <span className="md-lang">{b.lang}</span>}<pre><code>{b.text}</code></pre><CopyBtn text={b.text} /></div>);
       return;
     }
     const l = b.text.trimEnd();
