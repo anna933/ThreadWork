@@ -71,3 +71,28 @@ export function planDayFill({ normMin = 480, loggedMin = {}, rowsMin = {}, pendi
   if (left > 0 && serviceKey) { fill.push({ key: serviceKey, minutes: left, room: null, service: true }); left = 0; }
   return { normMin, logged, claude, need: Math.max(0, need), over: Math.max(0, -need), fill, short: left, skipped };
 }
+
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseYmd = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
+
+/** Период табеля, в который попадает дата: неделя (пн–вс) или календарный месяц. */
+export function periodRange(kind, date) {
+  const d = parseYmd(date);
+  if (kind === 'month') return { from: ymd(new Date(d.getFullYear(), d.getMonth(), 1)), to: ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0)) };
+  const mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
+  return { from: ymd(mon), to: ymd(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6)) };
+}
+
+/** Дата в соседнем периоде (dir = −1 / +1). */
+export function shiftPeriod(kind, date, dir) {
+  const d = parseYmd(date);
+  if (kind === 'month') return ymd(new Date(d.getFullYear(), d.getMonth() + dir, 1));
+  return ymd(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7 * dir));
+}
+
+/** Краткая запись времени для табеля: 45м, 7ч, 7ч 20м. */
+export function fmtHM(min) {
+  const m = Math.round(Number(min) || 0);
+  if (m < 60) return `${m}м`;
+  return m % 60 ? `${Math.floor(m / 60)}ч ${m % 60}м` : `${m / 60}ч`;
+}

@@ -1116,6 +1116,20 @@ test('splitQueueResults: ошибка по одной задаче не лома
   assert.deepEqual(r.failed, [{ key: 'NHQ-2', error: 'GitLab 502' }]);
 });
 
+test('createKeyCache: повтор из кэша, пустое живёт меньше, при отказе GitLab — старый ответ', async () => {
+  let t = 0; const calls = []; let fail = false;
+  const get = L.createKeyCache(async (k) => { calls.push(k); if (fail) throw new Error('too many'); return k === 'E' ? [] : [{ id: k }]; },
+    { fullMs: 100, emptyMs: 10, now: () => t });
+  assert.deepEqual(await get('A'), [{ id: 'A' }]);
+  await get('A'); await get('E');
+  assert.deepEqual(calls, ['A', 'E']);
+  t = 20; await get('A'); await get('E');
+  assert.deepEqual(calls, ['A', 'E', 'E']);
+  t = 200; fail = true;
+  assert.deepEqual(await get('A'), [{ id: 'A' }]);
+  await assert.rejects(get('B'), /too many/);
+});
+
 test('isAuthError: истёкший или отсутствующий вход Claude Code, а не любая ошибка', () => {
   assert.ok(L.isAuthError('Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.'));
   assert.ok(L.isAuthError('Invalid API key · Please run /login'));
@@ -1123,4 +1137,52 @@ test('isAuthError: истёкший или отсутствующий вход C
   assert.ok(!L.isAuthError('API Error: 400 model does not support this'));
   assert.ok(!L.isAuthError('тест вернул 4010 записей'));
   assert.ok(!L.isAuthError(''));
+});
+
+test('buildTimesheet: задачи × дни, норма по графику, недобор только по прошедшим дням', () => {
+  const dates = L.datesBetween('2026-12-14', '2026-12-20');
+  assert.equal(dates.length, 7);
+  const schedule = dates.map((date, i) => ({ date, requiredSeconds: i < 5 ? 28800 : 0, type: i < 5 ? 'WORKING_DAY' : 'NON_WORKING_DAY' }));
+  const claudeAttr = { key: '_Kind_', values: { development: 'ClaudeDev' } };
+  const worklogs = [
+    { issue: { id: 1 }, startDate: '2026-12-14', timeSpentSeconds: 4 * 3600, description: 'утро' },
+    { issue: { id: 1 }, startDate: '2026-12-14', timeSpentSeconds: 4 * 3600, attributes: { values: [{ key: '_Kind_', value: 'ClaudeDev' }] } },
+    { issue: { id: 2 }, startDate: '2026-12-15', timeSpentSeconds: 5 * 3600 },
+    { issue: { id: 3 }, startDate: '2026-12-16', timeSpentSeconds: 9 * 3600 },
+    { issue: { id: 2 }, startDate: '2026-12-01', timeSpentSeconds: 3600 }, // вне периода
+  ];
+  const issues = { 1: { key: 'NHQ-1', summary: 'Первая' }, 2: { key: 'NHQ-2', summary: '' } };
+  const s = L.buildTimesheet({ dates, schedule, worklogs, issues, claudeAttr, today: '2026-12-17' });
+  assert.deepEqual(s.rows.map((r) => [r.key, r.totalMin]), [['#3', 540], ['NHQ-1', 480], ['NHQ-2', 300]]);
+  const r1 = s.rows.find((r) => r.key === 'NHQ-1');
+  assert.equal(r1.cells['2026-12-14'], 480);
+  assert.equal(r1.claudeMin, 240);
+  assert.deepEqual(r1.notes['2026-12-14'], ['утро']);
+  const d = Object.fromEntries(s.days.map((x) => [x.date, x]));
+  assert.equal(d['2026-12-14'].missingMin, 0);
+  assert.equal(d['2026-12-15'].missingMin, 180);
+  assert.equal(d['2026-12-16'].overMin, 60);
+  assert.equal(d['2026-12-17'].missingMin, 480); // сегодня — тоже недобор
+  assert.equal(d['2026-12-18'].missingMin, 0); // будущее — не считаем
+  assert.equal(d['2026-12-18'].past, false);
+  assert.equal(d['2026-12-19'].normMin, 0);
+  assert.deepEqual(s.totals, { loggedMin: 1320, normMin: 2400, normToDateMin: 1920, missingMin: 660, overMin: 60, missingDays: 2 });
+});
+
+test('buildTimesheet: без графика Tempo норма из настроек только в будни', () => {
+  const s = L.buildTimesheet({ dates: L.datesBetween('2026-12-18', '2026-12-21'), schedule: null, fallbackSec: 7 * 3600, today: '2026-12-31' });
+  assert.deepEqual(s.days.map((d) => d.normMin), [420, 0, 0, 420]);
+  assert.equal(s.totals.missingMin, 840);
+});
+
+test('periodRange/shiftPeriod/fmtHM: неделя с понедельника, месяц, переход через год', async () => {
+  const { periodRange, shiftPeriod, fmtHM } = await import('../src/timemath.mjs');
+  assert.deepEqual(periodRange('week', '2026-12-18'), { from: '2026-12-14', to: '2026-12-20' });
+  assert.deepEqual(periodRange('week', '2026-12-20'), { from: '2026-12-14', to: '2026-12-20' });
+  assert.deepEqual(periodRange('week', '2026-12-31'), { from: '2026-12-28', to: '2027-01-03' });
+  assert.deepEqual(periodRange('month', '2027-02-10'), { from: '2027-02-01', to: '2027-02-28' });
+  assert.equal(shiftPeriod('week', '2026-12-18', 1), '2026-12-25');
+  assert.equal(shiftPeriod('month', '2026-12-31', 1), '2027-01-01');
+  assert.equal(shiftPeriod('month', '2027-01-15', -1), '2026-12-01');
+  assert.deepEqual([fmtHM(45), fmtHM(420), fmtHM(440)], ['45м', '7ч', '7ч 20м']);
 });
