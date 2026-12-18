@@ -1598,11 +1598,59 @@ function permissionMcpConfig({ execPath, script, url, token, runId, tag = '' }) 
  * Первое слово команды без пути и .exe: «C:/Git/bin/bash.exe x.sh» → «bash».
  * Присваивание PowerShell и оператор вызова пропускаются: «$d = glab api …» → «glab», «& "C:/x/git.exe" log» → «git».
  */
+function stripCommand(cmd) {
+  return String(cmd || '').replace(/^\s*\$[\w:]+\s*=\s*/, '').replace(/^\s*&\s+/, '').trim();
+}
 function commandHead(cmd) {
-  const s = String(cmd || '').replace(/^\s*\$[\w:]+\s*=\s*/, '').replace(/^\s*&\s+/, '');
-  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(s);
+  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(stripCommand(cmd));
   const w = m ? (m[1] || m[2] || m[3]) : '';
   return w.split(/[\\/]/).pop().replace(/\.exe$/i, '');
+}
+
+/** Команда с первым словом как у commandHead: «$d = & "C:/git.exe" log -1» → «git log -1». */
+function normCommand(cmd) {
+  const s = stripCommand(cmd);
+  const m = /^(?:"[^"]+"|'[^']+'|\S+)/.exec(s);
+  return m ? (commandHead(s) + s.slice(m[0].length)).replace(/\s+/g, ' ').trim() : '';
+}
+
+const SHELL_TOOLS = ['Bash', 'PowerShell'];
+/** У интерпретатора суть команды — скрипт: «bash …/send.sh NHQ-1» → вариант «bash …/send.sh». */
+const INTERPRETERS = new Set(['bash', 'sh', 'node', 'python', 'python3', 'pwsh', 'powershell']);
+const shellRule = (tool, prefix) => (tool === 'Bash' ? `Bash(${prefix}:*)` : `PowerShell(${prefix} *)`);
+
+/**
+ * Варианты правила для карточки — от узкого к широкому: «PowerShell(glab api *)», «PowerShell(glab *)».
+ * Два слова — если второе похоже на подкоманду (api, push, mr) или это скрипт интерпретатора (bash x.sh), а не ключ или значение.
+ */
+function ruleVariants(toolName, input = {}) {
+  if (!SHELL_TOOLS.includes(toolName)) return [toolName];
+  const w = normCommand(input.command).split(' ').filter(Boolean);
+  if (!w.length) return [toolName];
+  const out = [];
+  if (INTERPRETERS.has(w[0].toLowerCase()) && w[1] && /^[^-"'$|;&<>]\S*\.(sh|js|cjs|mjs|py|ps1)$/i.test(w[1])) out.push(shellRule(toolName, `${w[0]} ${w[1]}`));
+  else if (w[1] && /^[a-z][\w-]*$/i.test(w[1])) out.push(shellRule(toolName, `${w[0]} ${w[1]}`));
+  out.push(shellRule(toolName, w[0]));
+  return out;
+}
+
+/** Правило для этого инструмента и записывается как есть: «Tool» или «Tool(…)», одна строка. */
+function validRule(label, toolName) {
+  const s = String(label || '');
+  if (!s || s.length > 200 || /[\r\n"]/.test(s) || !toolName) return false;
+  if (s === toolName) return true;
+  return s.startsWith(`${toolName}(`) && s.endsWith(')') && /^[^()]+$/.test(s.slice(toolName.length + 1, -1).trim());
+}
+
+/** Правило из ответа модели (строка «RULE: …»): только для того же инструмента и с префиксом команды, иначе null. */
+function ruleFromAi(text, toolName) {
+  const m = /^\s*RULE:\s*(.+?)\s*$/m.exec(String(text || ''));
+  if (!m) return null;
+  const label = m[1].replace(/^[`'"]+|[`'"]+$/g, '').trim();
+  if (!validRule(label, toolName)) return null;
+  const p = parseRule(label);
+  if (!p || (SHELL_TOOLS.includes(toolName) && !p.head)) return null;
+  return label;
 }
 
 /**
@@ -1619,30 +1667,23 @@ function permissionRule(toolName, input = {}) {
 
 /** Подходит ли запрос под одно из правил запуска. */
 function permissionAllowed(rules, toolName, input = {}) {
-  return (rules || []).some((r) => r.tool === toolName && (!r.head || commandHead(input.command) === r.head));
+  const cmd = normCommand(input.command);
+  return (rules || []).some((r) => r.tool === toolName && (!r.head || cmd === r.head || cmd.startsWith(r.head + ' ')));
 }
 
 /**
- * Правила из permissions.allow, которые ThreadWork понимает сам: «Bash(git:*)», «PowerShell(glab *)» (одно слово) и имя инструмента.
+ * Правила из permissions.allow, которые ThreadWork понимает сам: префикс команды («Bash(git push:*)», «PowerShell(glab api *)») и имя инструмента.
+ * Шаблоны со * внутри оставляем Claude Code.
  * Нужны, когда Claude Code всё же спрашивает про составную команду («$d = glab … | ConvertFrom-Json; foreach …»).
  */
-function rulesFromAllow(list) {
-  const out = [];
-  for (const x of Array.isArray(list) ? list : []) {
-    const s = String(x || '');
-    const m = /^(Bash|PowerShell)\(([^\s:*()]+)(?::\*| \*)\)$/.exec(s);
-    if (m) out.push({ tool: m[1], head: m[2], label: s });
-    else if (/^[\w-]+$/.test(s)) out.push({ tool: s, head: '', label: s });
-  }
-  return out;
+function parseRule(label) {
+  const s = String(label || '');
+  const m = /^(Bash|PowerShell)\(([^*()]+?)(?::\*| \*)\)$/.exec(s);
+  if (m) return m[2].trim() ? { tool: m[1], head: m[2].trim().replace(/\s+/g, ' '), label: s } : null;
+  return /^[\w-]+$/.test(s) ? { tool: s, head: '', label: s } : null;
 }
-
-/** Что разрешит правило — для окна подтверждения. */
-function ruleScope(label) {
-  const m = /^(Bash|PowerShell)\((.+?)(?::\*| \*)\)$/.exec(String(label || ''));
-  if (m) return `все команды ${m[1]}, которые начинаются с «${m[2]}»`;
-  if (label === 'Bash' || label === 'PowerShell') return `любые команды ${label}`;
-  return `любые вызовы инструмента ${label}`;
+function rulesFromAllow(list) {
+  return (Array.isArray(list) ? list : []).map(parseRule).filter(Boolean);
 }
 
 /**
@@ -1694,7 +1735,7 @@ function describePermission(toolName, input = {}) {
 module.exports = {
   createKeyCache,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
-  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, ruleScope, rulesFromAllow, isTaskFileEdit, permissionReply, describePermission,
+  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,

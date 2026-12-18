@@ -1262,13 +1262,35 @@ test('разрешения агента: правило «до конца зап
   assert.equal(L.permissionAllowed([ps], 'PowerShell', { command: 'glab mr list' }), true);
   assert.equal(L.permissionAllowed([ps], 'PowerShell', { command: 'Remove-Item x' }), false);
   assert.equal(L.permissionAllowed([ps], 'Bash', { command: 'glab mr list' }), false);
-  assert.equal(L.ruleScope('PowerShell(glab *)'), 'все команды PowerShell, которые начинаются с «glab»');
-  assert.equal(L.ruleScope('Bash(git:*)'), 'все команды Bash, которые начинаются с «git»');
-  assert.equal(L.ruleScope('mcp__srv__send'), 'любые вызовы инструмента mcp__srv__send');
-  const saved = L.rulesFromAllow(['PowerShell(glab *)', 'Bash(git:*)', 'Read', 'Bash(npm run test:*)', 'Bash(rm -rf *)']);
-  assert.deepEqual(saved.map((x) => x.label), ['PowerShell(glab *)', 'Bash(git:*)', 'Read']); // правила из нескольких слов оставляем Claude Code
+  const saved = L.rulesFromAllow(['PowerShell(glab *)', 'Bash(git:*)', 'Read', 'Bash(npm run test:*)', 'Bash(rm -rf *)', 'Bash(git * --force)']);
+  assert.deepEqual(saved.map((x) => x.label), ['PowerShell(glab *)', 'Bash(git:*)', 'Read', 'Bash(npm run test:*)', 'Bash(rm -rf *)']); // шаблоны со * внутри оставляем Claude Code
   assert.equal(L.permissionAllowed(saved, 'PowerShell', { command: '$d = glab api "x" | ConvertFrom-Json' }), true);
   assert.equal(L.permissionAllowed(saved, 'PowerShell', { command: 'git push' }), false);
+  // варианты правила, проверка, ответ модели
+  const glab = '$d = glab api "projects/hq%2Fhq/merge_requests/1006/discussions" | ConvertFrom-Json; foreach ($t in $d) {}';
+  assert.deepEqual(L.ruleVariants('PowerShell', { command: glab }), ['PowerShell(glab api *)', 'PowerShell(glab *)']);
+  assert.deepEqual(L.ruleVariants('Bash', { command: 'bash C:/x/send.sh NHQ-1' }), ['Bash(bash C:/x/send.sh:*)', 'Bash(bash:*)']);
+  assert.deepEqual(L.ruleVariants('Bash', { command: 'bash -c "rm x"' }), ['Bash(bash:*)']);
+  assert.equal(L.permissionAllowed(L.rulesFromAllow(['Bash(bash C:/x/send.sh:*)']), 'Bash', { command: 'bash C:/x/send.sh NHQ-2' }), true);
+  assert.equal(L.permissionAllowed(L.rulesFromAllow(['Bash(bash C:/x/send.sh:*)']), 'Bash', { command: 'bash C:/x/other.sh' }), false);
+  assert.deepEqual(L.ruleVariants('Bash', { command: 'git push origin x' }), ['Bash(git push:*)', 'Bash(git:*)']);
+  assert.deepEqual(L.ruleVariants('mcp__a__b', {}), ['mcp__a__b']);
+  assert.equal(L.validRule('PowerShell(glab api *)', 'PowerShell'), true);
+  assert.equal(L.validRule('PowerShell', 'PowerShell'), true);
+  assert.equal(L.validRule('Bash(glab api *)', 'PowerShell'), false); // другой инструмент
+  assert.equal(L.validRule('PowerShell(a)\n"x"', 'PowerShell'), false);
+  assert.equal(L.validRule('PowerShell((x))', 'PowerShell'), false);
+  assert.equal(L.ruleFromAi('Думаю так.\nRULE: `PowerShell(glab api *)`', 'PowerShell'), 'PowerShell(glab api *)');
+  assert.equal(L.ruleFromAi('RULE: PowerShell', 'PowerShell'), null); // весь PowerShell от модели не берём
+  assert.equal(L.ruleFromAi('RULE: Bash(rm:*)', 'PowerShell'), null);
+  assert.equal(L.ruleFromAi('нет правила', 'PowerShell'), null);
+  const api = L.rulesFromAllow(['PowerShell(glab api *)']);
+  assert.equal(L.permissionAllowed(api, 'PowerShell', { command: glab }), true);
+  assert.equal(L.permissionAllowed(api, 'PowerShell', { command: 'glab mr merge 5' }), false);
+  assert.equal(L.permissionAllowed(api, 'PowerShell', { command: 'glab apix' }), false);
+  const P2 = require('../electron/prompt.cjs').permRulePrompt({ toolName: 'PowerShell', command: glab, variants: ['PowerShell(glab *)'] });
+  assert.match(P2, /RULE: <правило>/);
+  assert.match(P2, /<command>\n\$d = glab api/);
   const w = L.permissionRule('mcp__srv__send', { a: 1 });
   assert.equal(w.label, 'mcp__srv__send');
   assert.equal(L.permissionAllowed([w], 'mcp__srv__send', { a: 2 }), true);
@@ -1458,4 +1480,13 @@ test('pushWaits: незапушенные коммиты и правки без 
   assert.deepEqual(pushWaits({ status: 'done', line: 'plan', repos }), []);
   assert.deepEqual(pushWaits({ status: 'done', line: 'hq', repos: [repos[1]] }), []);
   assert.deepEqual(pushWaits(null), []);
+});
+
+test('ruleScope: что разрешит правило', async () => {
+  const { ruleScope } = await import('../src/permrule.mjs');
+  assert.equal(ruleScope('PowerShell(glab api *)'), 'все команды PowerShell, которые начинаются с «glab api»');
+  assert.equal(ruleScope('Bash(git:*)'), 'все команды Bash, которые начинаются с «git»');
+  assert.equal(ruleScope('PowerShell'), 'любые команды PowerShell');
+  assert.equal(ruleScope('Bash(git * --force)'), 'вызовы Bash по шаблону «git * --force»');
+  assert.equal(ruleScope('mcp__srv__send'), 'любые вызовы инструмента mcp__srv__send');
 });

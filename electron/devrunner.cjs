@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { isAuthError, mrLinksOf, withAllowRule, ruleScope, rulesFromAllow } = require('./logic.cjs');
+const { isAuthError, mrLinksOf, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi } = require('./logic.cjs');
 const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
@@ -1319,11 +1319,29 @@ class DevRunner extends EventEmitter {
       return Promise.resolve(permissionReply('allow', input));
     }
     const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const ask = { id, tag, toolName, toolUseId, ...describePermission(toolName, input), rule: permissionRule(toolName, input).label, ruleScope: ruleScope(permissionRule(toolName, input).label), at: Date.now(), state: 'ask' };
+    const ask = { id, tag, toolName, toolUseId, ...describePermission(toolName, input), rule: permissionRule(toolName, input).label, rules: ruleVariants(toolName, input), aiPending: ['Bash', 'PowerShell'].includes(toolName), at: Date.now(), state: 'ask' };
     r.permissionAsks = [...(r.permissionAsks || []).slice(-19), ask];
     this.log(r, { kind: 'info', text: `🔐 ${tag ? `[${tag}] ` : ''}Claude просит разрешение: ${ask.title}${ask.detail ? ' — ' + ask.detail.split('\n')[0].slice(0, 200) : ''}` });
     this.emit('permission', r, ask);
+    if (ask.aiPending) this.suggestRule(r, ask, toolName, input);
     return new Promise((resolve) => this.permWaiters.set(id, { resolve, input, runId, toolName }));
+  }
+
+  /**
+   * Подсказка правила от дешёвой модели (dev.summaryModel) — в фоне, карточка уже показана с вариантами по словам команды.
+   * Ответ проверяется (validRule/ruleFromAi): тот же инструмент, префикс команды; не подошёл — просто нет подсказки.
+   */
+  async suggestRule(r, ask, toolName, input) {
+    try {
+      const res = await summarizer.runClaude(prompts.permRulePrompt({ toolName, command: input.command, variants: ask.rules }), store.getSettings().dev.summaryModel || 'haiku');
+      const label = ruleFromAi(res.text, toolName);
+      if (label) { ask.aiRule = label; ask.rules = [label, ...ask.rules.filter((x) => x !== label)]; }
+      else ask.aiError = 'модель не дала подходящего правила';
+    } catch (e) {
+      ask.aiError = String(e.message || e).slice(0, 200);
+    }
+    ask.aiPending = false;
+    this.touch(r);
   }
 
   /** permissions.allow из ~/.claude/settings.json; файла нет или он не разбирается — пусто. */
@@ -1352,12 +1370,17 @@ class DevRunner extends EventEmitter {
   }
 
   /** Ответ человека: allow — один раз, always — и дальше в этом запуске (по правилу), forever — ещё и в settings.json, deny — отказ с причиной для Claude. */
-  decidePermission(runId, askId, decision, message = '') {
+  decidePermission(runId, askId, decision, message = '', chosen = '') {
     const r = this.runs.get(runId);
     const ask = (r?.permissionAsks || []).find((a) => a.id === askId);
     if (!r || !ask) throw new Error('Запрос разрешения не найден');
     const w = this.permWaiters.get(askId);
     if (ask.state !== 'ask' || !w) { if (ask.state === 'ask') { ask.state = 'expired'; this.touch(r); } throw new Error('Claude этот запрос уже не ждёт'); }
+    if ((decision === 'always' || decision === 'forever') && chosen) {
+      const c = String(chosen).trim();
+      if (!validRule(c, w.toolName)) throw new Error(`Правило «${c}» не подходит: нужно ${w.toolName} или ${w.toolName}(…) одной строкой, без кавычек`);
+      ask.rule = c;
+    }
     this.permWaiters.delete(askId);
     ask.state = decision === 'deny' ? 'denied' : decision === 'always' || decision === 'forever' ? 'always' : 'allowed';
     if (message) ask.message = String(message).slice(0, 1000);
@@ -1370,7 +1393,7 @@ class DevRunner extends EventEmitter {
       }
     }
     if (decision === 'always' || decision === 'forever') {
-      const rule = permissionRule(w.toolName, w.input);
+      const rule = parseRule(ask.rule) || permissionRule(w.toolName, w.input);
       if (!permissionAllowed(r.permAllow, w.toolName, w.input)) r.permAllow = [...(r.permAllow || []), rule];
     }
     this.log(r, { kind: 'info', text: `${decision === 'deny' ? '⛔ Отказано' : '✅ Разрешено'}${decision === 'always' ? ` (и дальше в этом запуске: ${ask.rule})` : decision === 'forever' ? ` (навсегда: ${ask.rule})` : ''}: ${ask.title}${message ? ' — ' + message : ''}` });

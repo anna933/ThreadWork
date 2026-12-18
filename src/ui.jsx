@@ -1,6 +1,7 @@
 import React from 'react';
 import { mdBlocks } from './md.mjs';
 import { splitLinks } from './links.mjs';
+import { ruleScope } from './permrule.mjs';
 
 export const api = window.api;
 
@@ -469,19 +470,24 @@ export function ApprovalAsks({ run, compact = false }) {
 
 /**
  * Запросы разрешений агента (claude -p): действие не разрешено правилами Claude Code, агент ждёт ответа здесь.
- * «Разрешить» — один раз; «…до конца запуска» — такие же действия дальше без вопросов (Bash — по первому слову команды);
- * «…навсегда» — то же правило ещё и в permissions.allow файла ~/.claude/settings.json (после подтверждения);
+ * «Разрешить» — один раз; «…до конца запуска» — такие же действия дальше без вопросов по правилу из поля;
+ * «…навсегда» — то же правило ещё и в permissions.allow файла ~/.claude/settings.json (после подтверждения).
+ * Правило: варианты по словам команды и подсказка модели (✨ ИИ, приходит через пару секунд); его можно поправить руками.
  * «Отказать» — Claude получит отказ и причину, если её написать.
  */
 export function PermissionAsks({ run }) {
   const asks = pendingPermissions(run);
   const [busy, setBusy] = React.useState('');
   const [why, setWhy] = React.useState({});
+  const [pick, setPick] = React.useState({});
   if (!asks.length) return null;
+  const variants = (a) => (a.rules?.length ? a.rules : [a.rule]);
+  const ruleOf = (a) => (pick[a.id] ?? variants(a)[0]).trim();
   async function answer(a, decision) {
-    if (decision === 'forever' && !window.confirm(`В ~/.claude/settings.json, в список permissions.allow, добавится строка:\n\n    "${a.rule}"\n\nЭто разрешит ${a.ruleScope || 'всё, что подходит под это правило'} — без вопросов, и агентам ThreadWork, и твоим обычным сессиям Claude Code. Убрать — удалить строку из файла.\n\nДобавить?`)) return;
+    const rule = ruleOf(a);
+    if (decision === 'forever' && !window.confirm(`В ~/.claude/settings.json, в список permissions.allow, добавится строка:\n\n    "${rule}"\n\nЭто разрешит ${ruleScope(rule)} — без вопросов, и агентам ThreadWork, и твоим обычным сессиям Claude Code. Убрать — удалить строку из файла.\n\nДобавить?`)) return;
     setBusy(a.id);
-    try { await api.devPermission(run.id, a.id, decision, decision === 'deny' ? (why[a.id] || '') : ''); } catch (e) { alert(e.message); } finally { setBusy(''); }
+    try { await api.devPermission(run.id, a.id, decision, decision === 'deny' ? (why[a.id] || '') : '', decision === 'always' || decision === 'forever' ? rule : ''); } catch (e) { alert(e.message); } finally { setBusy(''); }
   }
   return asks.map((a) => (
     <div key={a.id} className="msg claude">
@@ -490,13 +496,26 @@ export function PermissionAsks({ run }) {
         <div className="q">{a.title}</div>
         {a.description && <div className="small muted">{a.description}</div>}
         {a.detail && <pre className="perm-detail">{a.detail}</pre>}
+        <div className="perm-rule">
+          <span className="xs muted">Правило:</span>
+          {variants(a).map((v) => (
+            <button key={v} className={`small${ruleOf(a) === v ? ' primary' : ''}`} title={ruleScope(v)} onClick={() => setPick((cur) => ({ ...cur, [a.id]: v }))}>
+              {v === a.aiRule ? '✨ ' : ''}{v}
+            </button>
+          ))}
+          {a.aiPending && <span className="xs muted">✨ ИИ подбирает правило…</span>}
+          {!a.aiPending && a.aiError && <span className="xs muted" title={a.aiError}>ИИ не подсказал</span>}
+        </div>
+        <input className="perm-why perm-rule-input" value={pick[a.id] ?? variants(a)[0]} spellCheck={false} title="Можно поправить: так правило попадёт в «до конца запуска» и в settings.json"
+          onChange={(e) => setPick((cur) => ({ ...cur, [a.id]: e.target.value }))} />
+        <div className="xs muted">Разрешит {ruleScope(ruleOf(a))}</div>
         <input className="perm-why" placeholder="Причина отказа для Claude (необязательно)" value={why[a.id] || ''}
           onChange={(e) => setWhy((cur) => ({ ...cur, [a.id]: e.target.value }))}
           onKeyDown={(e) => { if (e.key === 'Enter') answer(a, 'deny'); }} />
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
           <button className="small primary" disabled={busy === a.id} onClick={() => answer(a, 'allow')}>Разрешить</button>
-          <button className="small" disabled={busy === a.id} title={`Дальше в этом запуске разрешать без вопросов всё, что подходит под ${a.rule}`} onClick={() => answer(a, 'always')}>Разрешать {a.rule} до конца запуска</button>
-          <button className="small" disabled={busy === a.id} title={`Добавить ${a.rule} в permissions.allow файла ~/.claude/settings.json — больше не спрашивать ни в каких запусках`} onClick={() => answer(a, 'forever')}>Разрешить {a.rule} навсегда</button>
+          <button className="small" disabled={busy === a.id} title={`Дальше в этом запуске разрешать без вопросов всё, что подходит под ${ruleOf(a)}`} onClick={() => answer(a, 'always')}>По правилу до конца запуска</button>
+          <button className="small" disabled={busy === a.id} title={`Добавить ${ruleOf(a)} в permissions.allow файла ~/.claude/settings.json — больше не спрашивать ни в каких запусках`} onClick={() => answer(a, 'forever')}>По правилу навсегда</button>
           <button className="small" disabled={busy === a.id} onClick={() => answer(a, 'deny')}>Отказать</button>
         </div>
         <div className="xs muted" style={{ marginTop: 6 }}>«Навсегда» записывает правило в permissions.allow файла ~/.claude/settings.json — оттуда разрешения берут агенты и обычный Claude Code. Убрать правило можно там же.</div>
