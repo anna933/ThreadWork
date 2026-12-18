@@ -41,8 +41,8 @@ const DEFAULTS = {
     conflictModel: 'sonnet', // разрешение конфликтов — отдельная короткая сессия на модели подешевле
     conflictEffort: 'medium',
     summaryModel: 'haiku',
-    permissionMode: '', // пусто — режим разрешений как в Claude Code (~/.claude/settings.json)
-    permissionModeV: 2,
+    permissionMode: 'acceptEdits', // + permissions.allow из ~/.claude/settings.json; пусто — режим как в Claude Code (если там «спрашивать», агент без окна получит отказ)
+    permissionModeV: 3,
     allowedTools: 'Bash(git:*) Bash(glab:*) Bash(dotnet:*) Bash(npm:*) Bash(npx:*) Bash(node:*) Bash(yarn:*) Bash(pnpm:*)',
     extraInstructions: '',
   },
@@ -77,10 +77,11 @@ function merge(def, val) {
 function getSettings() {
   const saved = readJson('settings.json', {});
   const s = merge(DEFAULTS, saved);
-  // до v2 по умолчанию сохранялся acceptEdits — переводим на «как в Claude Code» (полное равенство разрешений с Claude)
-  if (saved.dev?.permissionModeV !== 2) {
-    if (s.dev.permissionMode === 'acceptEdits') s.dev.permissionMode = '';
-    s.dev.permissionModeV = 2;
+  // 0.1.30–0.1.32 (v2) переводили acceptEdits на «как в Claude Code»: у кого в Claude Code режим «спрашивать», агенту без окна
+  // подтверждения отказывали в правке файлов и командах. v3 возвращает acceptEdits.
+  if (saved.dev?.permissionModeV !== 3) {
+    if (!s.dev.permissionMode) s.dev.permissionMode = 'acceptEdits';
+    s.dev.permissionModeV = 3;
   }
   delete s.slack; // интеграция со Slack убрана; старый ключ в settings.json игнорируется
   if (!s.dev.worktreesDir) s.dev.worktreesDir = require('./logic.cjs').defaultWorktreesDir({ home: app.getPath('home'), hasD: process.platform === 'win32' && fs.existsSync('D:\\') });

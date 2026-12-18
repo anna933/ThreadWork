@@ -234,11 +234,12 @@ export default function Settings({ initial, onSaved, onUi }) {
             <span>Режим разрешений</span>
             <span>
               <select value={s.dev.permissionMode} onChange={(e) => set('dev.permissionMode', e.target.value)}>
-                <option value="">как в Claude Code — режим и разрешения из ~/.claude/settings.json</option>
+                <option value="acceptEdits">acceptEdits — правки файлов + команды из списка ниже и из Claude Code</option>
                 <option value="auto">auto — Claude сам решает, что безопасно</option>
-                <option value="acceptEdits">acceptEdits — правки файлов + разрешённые команды</option>
+                <option value="">как в Claude Code — режим из ~/.claude/settings.json</option>
                 <option value="bypassPermissions">bypassPermissions — без ограничений</option>
               </select>
+              {s.dev.permissionMode === '' && <div className="xs warn">Если в Claude Code режим «спрашивать», агенту будут отказывать в правке файлов: окна подтверждения у него нет.</div>}
               {s.dev.permissionMode === 'bypassPermissions' && <div className="xs warn">Агент сможет выполнять любые команды без подтверждения.</div>}
             </span>
             <span>Разрешённые команды</span><textarea rows="2" value={s.dev.allowedTools} onChange={(e) => set('dev.allowedTools', e.target.value)} />

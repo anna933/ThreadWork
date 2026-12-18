@@ -36,7 +36,7 @@
 
 ## Запуски Claude Code
 
-Claude запускается как `claude -p --output-format stream-json --verbose` с `--allowedTools` (добавка к `permissions.allow` из `~/.claude/settings.json`), `--permission-mode` только если в Настройках выбран режим (пусто — `defaultMode` пользователя, `permissionArgs`), `--model`, `--append-system-prompt`, `--add-dir`; продолжение — `--resume <session>`. На Windows — через `shell: true` с ручным экранированием (`quoteCmdArg`), остановка — `taskkill /T /F`. Поток событий разбирается `parseStreamLine` и показывается в чате.
+Claude запускается как `claude -p --output-format stream-json --verbose` с `--allowedTools` (добавка к `permissions.allow` из `~/.claude/settings.json`), `--permission-mode` из Настроек (по умолчанию `acceptEdits`; пусто — флаг не передаётся и действует `defaultMode` пользователя, `permissionArgs`), `--model`, `--append-system-prompt`, `--add-dir`; продолжение — `--resume <session>`. На Windows — через `shell: true` с ручным экранированием (`quoteCmdArg`), остановка — `taskkill /T /F`. Поток событий разбирается `parseStreamLine` и показывается в чате.
 
 Запуски не ограничены по количеству: все поставленные стартуют сразу.
 

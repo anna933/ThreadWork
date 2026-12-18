@@ -1084,7 +1084,7 @@ class DevRunner extends EventEmitter {
   spawnClaude(r, prompt, dev, resume, opts = {}) {
     // режим разрешений: пусто — как в Claude Code пользователя (defaultMode из ~/.claude/settings.json);
     // permissions.allow оттуда Claude подхватывает сам — агенту разрешено всё то же, что пользователю
-    const mode = opts.permissionMode ?? dev.permissionMode ?? '';
+    const mode = opts.permissionMode ?? dev.permissionMode ?? 'acceptEdits';
     const args = ['-p', '--output-format', 'stream-json', '--verbose', ...permissionArgs(mode)];
     // разработке (не ревью) добавляем сборку и тесты .NET из skill — даже если в настройках сохранён старый список
     const tools = [...new Set(String(opts.allowedTools ?? `${dev.allowedTools || ''} ${DEV_EXTRA_TOOLS}`).split(/[\s,]+/).filter(Boolean))];
