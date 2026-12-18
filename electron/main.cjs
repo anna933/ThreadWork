@@ -320,7 +320,7 @@ function registerIpc() {
   });
   handle('dev:startPlan', (key, summary, line) => runner.startPlan(key, summary, line));
   handle('dev:suggestPlanLine', (key) => runner.suggestPlanLine(key));
-  handle('dev:publishPlan', async (id, yes) => { const res = await runner.publishPlan(id, !!yes); updateBadge(); return res; });
+  handle('dev:publishPlan', async (id, yes, mode) => { const res = await runner.publishPlan(id, !!yes, mode); updateBadge(); return res; });
   handle('dev:conflict', (mr) => runner.resolveConflict(mr));
   handle('dev:threads', (mr, threads, conflict) => runner.fixThreads(mr, threads, conflict));
   handle('dev:review', (key, summary, mrs, model, self, effort) => runner.startReview(key, summary, mrs, model, self, effort));

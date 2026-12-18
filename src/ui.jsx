@@ -353,9 +353,9 @@ export function PlanAsk({ run }) {
   const a = run?.planAsk;
   const [busy, setBusy] = React.useState(false);
   if (!a || a.state === 'draft') return null;
-  async function answer(yes) {
+  async function answer(yes, mode) {
     setBusy(true);
-    try { await api.devPublishPlan(run.id, yes); } catch (e) { alert(e.message); } finally { setBusy(false); }
+    try { await api.devPublishPlan(run.id, yes, mode); } catch (e) { alert(e.message); } finally { setBusy(false); }
   }
   return (
     <div className="msg claude">
@@ -363,15 +363,20 @@ export function PlanAsk({ run }) {
       <div className={`bubble ${a.state === 'ask' ? 'ask approve' : ''}`}>
         {a.state === 'ask' && (
           <div className="approve-row">
-            <span>Вопросов нет. Проверь план и опубликуй его комментарием в Jira.</span>
+            <span>{a.replaceId ? 'Вопросов нет. В Jira уже есть план ThreadWork — замени его этим или добавь новым комментарием.' : 'Вопросов нет. Проверь план и опубликуй его комментарием в Jira.'}</span>
             <span style={{ display: 'inline-flex', gap: 6 }}>
-              <button className="small primary" disabled={busy} onClick={() => answer(true)}>Опубликовать в Jira</button>
+              {a.replaceId
+                ? <>
+                    <button className="small primary" disabled={busy} title="Текст прошлого комментария с планом заменяется этим планом" onClick={() => answer(true, 'replace')}>Заменить план в Jira</button>
+                    <button className="small" disabled={busy} onClick={() => answer(true, 'new')}>Новым комментарием</button>
+                  </>
+                : <button className="small primary" disabled={busy} onClick={() => answer(true)}>Опубликовать в Jira</button>}
               <button className="small" disabled={busy} onClick={() => answer(false)}>Не публиковать</button>
             </span>
           </div>
         )}
         {a.state === 'published' && (
-          <div className="xs" style={{ marginBottom: 4 }}>✓ Опубликовано в Jira{a.url && <> · <a href="#" onClick={(e) => { e.preventDefault(); open(a.url); }}>открыть комментарий</a></>}</div>
+          <div className="xs" style={{ marginBottom: 4 }}>✓ {a.replaced ? 'План в Jira заменён' : 'Опубликовано в Jira'}{a.url && <> · <a href="#" onClick={(e) => { e.preventDefault(); open(a.url); }}>открыть комментарий</a></>}</div>
         )}
         {a.state === 'declined' && <div className="xs muted" style={{ marginBottom: 4 }}>В Jira не публиковался</div>}
         <details open={a.state === 'ask'}>

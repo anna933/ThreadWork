@@ -1358,3 +1358,17 @@ test('mdBlocks: блоки кода отдельно, с языком; отст�
   assert.deepEqual(mdBlocks('a\n~~~\nx ``` y\n'), [{ type: 'line', text: 'a' }, { type: 'code', lang: '', text: 'x ``` y\n' }]);
   assert.deepEqual(mdBlocks('просто `код` в строке'), [{ type: 'line', text: 'просто `код` в строке' }]);
 });
+test('isTaskFileEdit: файл задачи в .claude/tasks своего worktree — без вопроса, остальное в .claude — спрашивать', () => {
+  const roots = ['D:\\threadwork-worktrees\\NHQ-6774-hq'];
+  const f = (p, tool = 'Edit') => L.isTaskFileEdit(tool, { file_path: p }, roots);
+  assert.equal(f('D:\\threadwork-worktrees\\NHQ-6774-hq\\hq\\master\\.claude\\tasks\\NHQ-6774.md'), true);
+  assert.equal(f('d:/threadwork-worktrees/nhq-6774-hq/.claude/tasks/NHQ-6774.md', 'Write'), true, 'регистр и слэши');
+  assert.equal(f('D:/threadwork-worktrees/NHQ-6774-hq/hq/.claude/settings.json'), false, 'settings — спрашивать');
+  assert.equal(f('D:/threadwork-worktrees/NHQ-6774-hq/hq/.claude/tasks/../settings.json'), false, '.. не проходит');
+  assert.equal(f('D:/threadwork-worktrees/NHQ-6774-hq/hq/.claude/tasks/'), false, 'сама папка');
+  assert.equal(f('D:/other/.claude/tasks/NHQ-1.md'), false, 'чужая папка');
+  assert.equal(f('D:/threadwork-worktrees/NHQ-6774-hq/hq/.claude/tasks/NHQ-6774.md', 'Bash'), false, 'только правки файлов');
+  assert.equal(f('.claude/tasks/NHQ-6774.md'), false, 'относительный путь');
+  assert.equal(L.isTaskFileEdit('Edit', {}, roots), false);
+});
+

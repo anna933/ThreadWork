@@ -8,7 +8,7 @@ const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError } = require('./logic.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -214,7 +214,7 @@ class DevRunner extends EventEmitter {
     r.needsAnswer = false; // ответ или новое задание снимают «ждёт ответа»
     r.questions = [];
     if (job.kind === 'review') { r.approvalAsks = []; r.findingAsks = []; }
-    if (job.kind === 'plan') r.planAsk = null;
+    if (job.kind === 'plan') { this.rememberPlanComment(r); r.planAsk = null; }
     r.report = '';
     r.planTexts = []; // все ответы Claude за это задание: план мог быть не в последнем
     this.log(r, { kind: 'user', text: note });
@@ -279,7 +279,16 @@ class DevRunner extends EventEmitter {
   }
 
   /** Опубликовать план комментарием в Jira (yes) или отказаться (no). */
-  async publishPlan(id, yes) {
+  /** Опубликованный раньше комментарий с планом — чтобы новый план мог его заменить, а не добавить второй. */
+  rememberPlanComment(r) {
+    if (r.planAsk?.state === 'published' && r.planAsk.commentId) r.planComment = { id: r.planAsk.commentId, url: r.planAsk.url || '' };
+  }
+
+  /**
+   * yes=false — не публиковать. mode 'replace' — заменить текст прошлого комментария ThreadWork с планом
+   * (ask.replaceId), иначе — новый комментарий. Прошлый комментарий удалён в Jira — пишем новый.
+   */
+  async publishPlan(id, yes, mode) {
     const r = this.runs.get(id);
     const ask = r?.planAsk;
     if (!ask || ask.state !== 'ask') throw new Error('План для публикации не найден');
@@ -288,13 +297,27 @@ class DevRunner extends EventEmitter {
       this.log(r, { kind: 'user', text: 'План в Jira не публикую' });
       return ask;
     }
-    const res = await jira.addComment(r.key, `${markdownToJiraWiki(ask.text)}\n\n----\n${PLAN_SIGNATURE}`);
+    const body = `${markdownToJiraWiki(ask.text)}\n\n----\n${PLAN_SIGNATURE}`;
+    let res = null, replaced = false;
+    if (mode === 'replace' && ask.replaceId) {
+      try {
+        res = await jira.updateComment(r.key, ask.replaceId, body);
+        replaced = true;
+      } catch (e) {
+        if (!/Jira (403|404)/.test(e.message)) throw e; // удалён или чужой (план коллеги)
+        this.log(r, { kind: 'info', text: 'Jira: прошлый комментарий с планом не изменить (удалён или не твой) — публикую новым' });
+      }
+    }
+    if (!replaced) res = await jira.addComment(r.key, body);
+    const cid = res?.id || (replaced ? ask.replaceId : null);
     const base = String(store.getSettings().jira?.baseUrl || '').replace(/\/+$/, '');
     ask.state = 'published';
     ask.publishedAt = Date.now();
-    ask.commentId = res?.id || null;
-    ask.url = base ? `${base}/browse/${r.key}${res?.id ? `?focusedCommentId=${res.id}` : ''}` : '';
-    this.log(r, { kind: 'info', text: `Jira: план опубликован комментарием к ${r.key}` });
+    ask.commentId = cid;
+    ask.replaced = replaced;
+    ask.url = base ? `${base}/browse/${r.key}${cid ? `?focusedCommentId=${cid}` : ''}` : '';
+    r.planComment = cid ? { id: cid, url: ask.url } : r.planComment;
+    this.log(r, { kind: 'info', text: replaced ? `Jira: план в комментарии к ${r.key} заменён` : `Jira: план опубликован комментарием к ${r.key}` });
     return ask;
   }
 
@@ -306,7 +329,13 @@ class DevRunner extends EventEmitter {
       if (!r.needsAnswer) this.log(r, { kind: 'error', text: `Claude не вывел план между ${TASK_PLAN_START} и ${TASK_PLAN_END} — попроси в чате вывести его целиком` });
       return;
     }
-    r.planAsk = { text, state: r.needsAnswer ? 'draft' : 'ask', at: Date.now() };
+    this.rememberPlanComment(r); // план уточнили ответом в том же чате — прошлый опубликованный тоже заменяем
+    let replaceId = r.planComment?.id || null;
+    if (!replaceId) {
+      // запуск новый (старый удалён, план публиковали с другого компьютера) — ищем комментарий ThreadWork в Jira
+      try { replaceId = findJiraPlan((await jira.getIssue(r.key)).fields?.comment?.comments || [])?.id || null; } catch { /* без замены */ }
+    }
+    r.planAsk = { text, state: r.needsAnswer ? 'draft' : 'ask', at: Date.now(), replaceId };
   }
 
   /**
@@ -1151,6 +1180,8 @@ class DevRunner extends EventEmitter {
     const cwd = opts.cwd || r.cwd || r.dir;
     // worktree вне рабочей папки (внутри клона или ветка уже была открыта в другом месте) — открываем агенту доступ
     const outside = (r.repos || []).map((x) => x.worktree).filter((w) => w && !isUnder(w, [cwd]));
+    // папки этого запуска — в их .claude/tasks агент правит файл задачи без вопроса (isTaskFileEdit)
+    r.permRoots = [...new Set([...(r.permRoots || []), cwd, ...(r.repos || []).map((x) => x.worktree)].filter(Boolean))].slice(-20);
     // вики (hq-llm-wiki) — всем сессиям разработки этой задачи; ревью её не получает (у него свои addDirs и cwd)
     const wiki = r.line !== 'review' && r.wikiDir && fs.existsSync(r.wikiDir) ? [r.wikiDir] : [];
     for (const d of new Set([...(opts.addDirs || []), ...outside, ...wiki])) args.push('--add-dir', d);
@@ -1272,6 +1303,10 @@ class DevRunner extends EventEmitter {
   askPermission({ runId, tag = '', toolName, input = {}, toolUseId = '' }) {
     const r = this.runs.get(runId);
     if (!r) return Promise.resolve(permissionReply('deny', input, 'the run is not found in ThreadWork'));
+    if (isTaskFileEdit(toolName, input, r.permRoots || [r.cwd, r.dir])) {
+      this.log(r, { kind: 'info', text: `🔓 Файл задачи — без вопроса: ${describePermission(toolName, input).detail.slice(0, 200)}` });
+      return Promise.resolve(permissionReply('allow', input));
+    }
     if (permissionAllowed(r.permAllow, toolName, input)) {
       this.log(r, { kind: 'info', text: `🔓 Разрешено правилом запуска: ${describePermission(toolName, input).detail.slice(0, 200) || toolName}` });
       return Promise.resolve(permissionReply('allow', input));
