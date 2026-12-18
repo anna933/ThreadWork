@@ -17,7 +17,7 @@ Develop one Jira ticket from "Open" to an open merge request, on your own, the w
   - never ask in any other form, never guess an answer to a blocking question.
 - When the human answers (a new message in the same session), continue from where you stopped.
 - Non-blocking gaps are not questions: make the safest reasonable assumption, write it into the task file under `## Assumptions` and into the MR description, and go on.
-- All user-facing text (reports, MR description, questions) — in Russian. Code, commits and identifiers — as the project does them.
+- Language: questions and the final report for the human — in Russian. Everything that goes to GitLab — the MR title and description (summary, AC matrix, test plan, assumptions, `Manual check` items) and any MR comments — **in English only**, like the plan ThreadWork publishes to Jira. Code, commits and identifiers — as the project does them.
 
 ## Inputs
 
@@ -110,7 +110,7 @@ For each subfolder with commits ahead of its base:
 2. `git push -u origin <branch>` — **never** `--force`, never rewrite history.
 3. If no open MR exists for the branch (`glab mr list --source-branch <branch>`), create it:
    `glab mr create --source-branch <branch> --target-branch <base> --title "<KEY> <summary>" --description "<description>" --yes`
-   Add `--label PG` for `PG-` tickets. The description: summary of the change, the AC matrix, test plan (what was built and run), risk paths touched, assumptions, `Manual check` items. If an MR already exists — push only.
+   Add `--label PG` for `PG-` tickets. The description, in English: summary of the change, the AC matrix, test plan (what was built and run), risk paths touched, assumptions, `Manual check` items. If an MR already exists — push only.
 4. Mark the task file `**Status**: done`.
 
 ## Final report
