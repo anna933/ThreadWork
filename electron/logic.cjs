@@ -1266,7 +1266,30 @@ function splitQueueResults(queue, results) {
   return { items, failed };
 }
 
+/**
+ * Кэш поиска MR по ключу задачи. Поиск (`merge_requests?search=`) у GitLab под отдельным лимитом
+ * (~30 в минуту на пользователя) — без кэша очередь ревью упиралась в «requested too many times».
+ * Найденное живёт fullMs, пустой ответ — emptyMs (MR может скоро появиться).
+ * Если GitLab отказал, а старый ответ есть — отдаём его, а не ошибку.
+ */
+function createKeyCache(fetch, { fullMs = 15 * 60000, emptyMs = 5 * 60000, now = Date.now } = {}) {
+  const cache = new Map();
+  return async function get(key) {
+    const c = cache.get(key);
+    if (c && now() - c.at < (c.list.length ? fullMs : emptyMs)) return c.list;
+    try {
+      const list = await fetch(key);
+      cache.set(key, { at: now(), list });
+      return list;
+    } catch (e) {
+      if (c) return c.list;
+      throw e;
+    }
+  };
+}
+
 module.exports = {
+  createKeyCache,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
