@@ -222,19 +222,51 @@ function StartButton({ runs, onStart, small }) {
   );
 }
 
-/** «Составить план»: для любой задачи, в том числе без кода. В Jira план уходит только по кнопке в чате. */
+/**
+ * «Составить план»: для любой задачи, в том числе без кода. План строится по коду линии — origin/hq или origin/dev,
+ * а не по ветке, открытой в клоне; линию подсказывает текст задачи, человек выбирает. В Jira план уходит только по кнопке в чате.
+ */
 function PlanButton({ i, run, go, small }) {
   const [busy, setBusy] = useState(false);
+  const [pick, setPick] = useState(null); // { lines, line, reason } — окно выбора линии
   const active = run && ['running', 'preparing', 'queued'].includes(run.status);
+  async function launch(line) {
+    setBusy(true);
+    try { const r = await api.devStartPlan(i.key, i.summary, line); setPick(null); go('dev', { id: r.id }); } catch (e) { alert(e.message); } finally { setBusy(false); }
+  }
   async function start(e) {
     e?.stopPropagation();
     if (run?.planAsk?.state === 'published' && !confirm(`План ${i.key} уже опубликован в Jira. Составить новый? Опубликованный комментарий останется.`)) return;
     setBusy(true);
-    try { const r = await api.devStartPlan(i.key, i.summary); go('dev', { id: r.id }); } catch (e) { alert(e.message); } finally { setBusy(false); }
+    let s;
+    try { s = await api.devSuggestPlanLine(i.key); } catch (err) { s = null; console.warn(err); }
+    setBusy(false);
+    if (s?.lines?.length > 1) setPick({ ...s, suggested: s.line });
+    else launch(s?.line || undefined);
   }
   const cls = small ? 'small' : undefined;
   if (active) return <button className={cls} onClick={(e) => { e.stopPropagation(); go('dev', { id: run.id }); }}>📝 {small ? 'План…' : 'План составляется…'}</button>;
-  return <button className={cls} disabled={busy} title="Claude читает задачу, вики и код (только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {small ? (run ? 'План заново' : 'План') : run ? 'Составить план заново' : 'Составить план'}</button>;
+  return (
+    <>
+      <button className={cls} disabled={busy} title="Claude читает задачу, вики и код линии hq или dev (свежий origin, только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {busy && !pick ? '…' : small ? (run ? 'План заново' : 'План') : run ? 'Составить план заново' : 'Составить план'}</button>
+      {pick && (
+        <span onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+          <Modal onClose={() => setPick(null)}>
+            <h3>План {i.key}: от какой линии?</h3>
+            <p className="small">Claude читает свежий код линии с origin (ветки линии из настроек проекта) в отдельной папке — не то, что сейчас открыто в клоне.</p>
+            <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
+              {pick.lines.map((l) => <Chip key={l} tone={pick.line === l ? 'acc' : 'neu'} onClick={() => setPick({ ...pick, line: l })}>{l}</Chip>)}
+            </div>
+            <div className="xs muted">Подсказка по задаче: {pick.suggested} — {pick.reason}</div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 12, justifyContent: 'flex-end' }}>
+              <button onClick={() => setPick(null)}>Отмена</button>
+              <button className="primary" disabled={busy} onClick={() => launch(pick.line)}>Составить план от {pick.line}</button>
+            </div>
+          </Modal>
+        </span>
+      )}
+    </>
+  );
 }
 
 /** Есть ли у задачи мой MR (я автор в GitLab). Чужие MR кнопки плана и разработки не прячут. */

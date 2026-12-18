@@ -283,7 +283,7 @@ function RunDetail({ run }) {
           {run.context?.model && <span className="xs" title="модель и усилие (effort) сессии Claude">{modelLabel(run.context.model)}{run.context.effort ? ` · ${run.context.effort}` : ''}</span>}
           <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>
         </div>
-        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : isPlan ? `план задачи, только чтение${run.planRepos?.length ? ` · код: ${run.planRepos.map((x) => x.name).join(', ')}` : ''} · в Jira публикует ThreadWork` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>
+        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : isPlan ? `план задачи${run.planLine ? ` от линии ${run.planLine}` : ''}, только чтение${run.planRepos?.length ? ` · код: ${run.planRepos.map((x) => x.base ? `${x.name} (origin/${x.base})` : x.name).join(', ')}` : ''} · в Jira публикует ThreadWork` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>
         <div>
           {(run.repos || []).map((r) => (
             <Chip key={r.name} tone={r.git?.unpushed ? 'warn' : 'neu'}>

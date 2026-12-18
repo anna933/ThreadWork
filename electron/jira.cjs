@@ -115,7 +115,7 @@ async function searchJql(jql, max = 500) {
 
 /** Полная информация по задаче для промпта (описание в wiki-разметке через API v2). */
 async function getIssue(key) {
-  const q = new URLSearchParams({ fields: 'summary,description,issuetype,priority,status,subtasks,parent,labels,components,comment,issuelinks,timetracking,updated' });
+  const q = new URLSearchParams({ fields: 'summary,description,issuetype,priority,status,subtasks,parent,labels,components,fixVersions,comment,issuelinks,timetracking,updated' });
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}?${q}`);
 }
 

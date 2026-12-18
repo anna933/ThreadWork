@@ -8,7 +8,7 @@ const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError } = require('./logic.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -241,11 +241,24 @@ class DevRunner extends EventEmitter {
    * План задачи (любой, в том числе без кода): агент читает задачу, вики и код и выводит план; без вопросов
    * ThreadWork публикует его комментарием в Jira (сам агент в Jira не пишет). Запуск `<KEY>@plan`, без worktree.
    */
-  startPlan(key, summary) {
+  startPlan(key, summary, line) {
     const r = this.ensureRun(key, 'plan', summary);
-    // папка задач не задана — рабочая папка плана в данных приложения (worktree плану не нужен)
+    // папка задач не задана — рабочая папка плана в данных приложения
     if (!store.getSettings().dev.worktreesDir) r.dir = path.join(app.getPath('userData'), 'plans', key);
-    return this.enqueue(r, { kind: 'plan' }, 'Составить план задачи');
+    const project = projectForIssue(store.getSettings().projects, key);
+    const lines = project?.lines?.length ? project.lines : [];
+    // план всегда по коду линии (origin/hq или origin/dev), а не по тому, что открыто в клоне
+    const planLine = lines.includes(line) ? line : (lines[0] || null);
+    return this.enqueue(r, { kind: 'plan', planLine }, `Составить план задачи${planLine ? ` по линии ${planLine}` : ''}`);
+  }
+
+  /** Подсказка линии для плана по тексту задачи: { lines, line, reason }. */
+  async suggestPlanLine(key) {
+    const project = projectForIssue(store.getSettings().projects, key);
+    const lines = project?.lines || [];
+    if (!lines.length) return { lines: [], line: null, reason: '' };
+    const issue = await jira.getIssue(key);
+    return { lines, ...suggestPlanLine(issue, lines) };
   }
 
   /**
@@ -296,15 +309,36 @@ class DevRunner extends EventEmitter {
     r.planAsk = { text, state: r.needsAnswer ? 'draft' : 'ask', at: Date.now() };
   }
 
-  /** Папка и доступы сессии плана: рабочая папка запуска, клоны проекта (только чтение), вики. */
-  async planWorkspace(r, project) {
+  /**
+   * Папка и код сессии плана. Код — не рабочая копия клона (там может быть открыта любая ветка), а свежий
+   * origin/<база линии> в отдельном detached worktree <папка плана>/<репозиторий>; клон и его ветки не трогаются.
+   * line — линия hq/dev; без линии (проект без линий) — клон как есть.
+   */
+  async planWorkspace(r, project, line) {
     fs.mkdirSync(r.dir, { recursive: true });
     const repos = [];
     for (const repo of project.repos || []) {
+      let repoPath;
+      try { repoPath = await this.resolveRepoPath(repo); } catch { continue; /* клона нет — план без этого репозитория */ }
+      if (repos.some((x) => path.resolve(x.repoPath) === path.resolve(repoPath))) continue;
+      const base = line ? (repo.bases?.[line] || line) : null;
+      if (!base) { repos.push({ name: repo.name, path: repoPath, repoPath }); continue; }
+      const wt = path.join(r.dir, repo.name);
       try {
-        const p = await this.resolveRepoPath(repo);
-        if (!repos.some((x) => path.resolve(x.path) === path.resolve(p))) repos.push({ name: repo.name, path: p });
-      } catch { /* клона нет — план без этого репозитория */ }
+        this.log(r, { kind: 'info', text: `${repo.name}: git fetch origin ${base}` });
+        await git(repoPath, ['fetch', 'origin', base]);
+        if (fs.existsSync(path.join(wt, '.git'))) {
+          await git(wt, ['checkout', '--detach', '--force', `origin/${base}`]);
+          await git(wt, ['clean', '-fdq']).catch(() => {});
+        } else {
+          await git(repoPath, ['worktree', 'prune']).catch(() => {});
+          await git(repoPath, ['worktree', 'add', '--detach', '--force', wt, `origin/${base}`]);
+        }
+        const sha = (await git(wt, ['rev-parse', '--short', 'HEAD']).catch(() => '')).trim();
+        repos.push({ name: repo.name, path: wt, repoPath, base, sha, worktree: true });
+      } catch (e) {
+        this.log(r, { kind: 'error', text: `${repo.name}: не удалось открыть origin/${base} (${e.message.split('\n')[0]}) — план без этого репозитория` });
+      }
     }
     return repos;
   }
@@ -756,11 +790,12 @@ class DevRunner extends EventEmitter {
       this.log(r, { kind: 'info', text: 'Загружаю задачу из Jira…' });
       const issue = await jira.getIssue(r.key);
       r.summary = issue.fields.summary;
-      r.planRepos = await this.planWorkspace(r, project || {});
+      r.planLine = job.planLine || null;
+      r.planRepos = await this.planWorkspace(r, project || {}, r.planLine);
       const wiki = await this.wikiFor(settings);
       r.wikiDir = wiki?.dir || null;
-      this.log(r, { kind: 'info', text: `План: только чтение${r.planRepos.length ? ` — код ${r.planRepos.map((x) => x.name).join(', ')}` : ', локальных клонов нет'}${wiki ? `, вики ${wiki.dir}` : ''}. В Jira план опубликует ThreadWork.` });
-      prompt = prompts.planPrompt({ issue, repos: r.planRepos, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
+      this.log(r, { kind: 'info', text: `План: только чтение${r.planRepos.length ? ` — код ${r.planRepos.map((x) => x.base ? `${x.name} (origin/${x.base}${x.sha ? ` ${x.sha}` : ''})` : x.name).join(', ')}` : ', локальных клонов нет'}${wiki ? `, вики ${wiki.dir}` : ''}. В Jira план опубликует ThreadWork.` });
+      prompt = prompts.planPrompt({ issue, repos: r.planRepos, line: r.planLine, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
       resume = false;
     } else if (job.kind === 'review') {
       await this.executeReview(r, job, settings.dev);
@@ -1476,6 +1511,10 @@ class DevRunner extends EventEmitter {
     const r = this.runs.get(id);
     if (!r) return;
     if (ACTIVE.includes(r.status)) throw new Error('Сначала остановите агента');
+    // detached worktree плана (origin/<линия>) — наши, удаляем вместе с запуском
+    for (const p of r.planRepos || []) {
+      if (p.worktree && fs.existsSync(p.path)) await git(p.repoPath, ['worktree', 'remove', '--force', p.path]).catch(() => {});
+    }
     for (const repo of r.repos) {
       // чужой worktree (ветка была открыта в Claude Code / другом месте) не трогаем
       if (!repo.shared && fs.existsSync(repo.worktree)) await git(repo.repoPath, ['worktree', 'remove', '--force', repo.worktree]).catch(() => {});

@@ -314,7 +314,7 @@ function reviewWorktreeSection(wt) {
  * TASK_PLAN_START/END; комментарием в Jira его публикует ThreadWork после подтверждения человека, а не сам агент.
  * repos: [{ name, path }] — локальные клоны проекта (только чтение); wiki: { dir } или null.
  */
-function planPrompt({ issue, repos = [], wiki, extra, start = '=== PLAN ===', end = '=== END PLAN ===' }) {
+function planPrompt({ issue, repos = [], line, wiki, extra, start = '=== PLAN ===', end = '=== END PLAN ===' }) {
   const f = issue.fields || {};
   const L = [];
   L.push(`Составь план задачи Jira ${issue.key}: ${f.summary}`);
@@ -324,8 +324,13 @@ function planPrompt({ issue, repos = [], wiki, extra, start = '=== PLAN ===', en
     'Только план, без реализации: ничего не создавай и не меняй — ни код, ни документы, ни страницы. Не коммить, не пушь, не пиши в Jira, Confluence и GitLab. План опубликует комментарием к задаче ThreadWork, когда в нём не останется вопросов и человек его подтвердит.',
     'Свежие комментарии в Jira важнее описания (там уточнения аналитиков). Задача может не требовать кода (документ, страница Confluence, анализ, настройка, процесс) — тогда план описывает эту работу, а не код.');
   if (repos.length) {
-    L.push('', '## Код (только чтение)', ...repos.map((r) => `- \`${r.name}\` — \`${String(r.path).replace(/\\/g, '/')}\``),
-      'Читай Read / Grep / Glob и `git log` / `git show` / `git grep`. Ветки не переключай, fetch/pull не делай.');
+    const based = repos.some((r) => r.base);
+    L.push('', '## Код (только чтение)');
+    if (line) L.push(`Линия задачи: **${line}**. План строится по коду этой линии — свежему \`origin/<ветка>\`, а не по чьей-то рабочей ветке.`);
+    L.push(...repos.map((r) => `- \`${r.name}\` — \`${String(r.path).replace(/\\/g, '/')}\`${r.base ? ` (origin/${r.base}${r.sha ? `, ${r.sha}` : ''})` : ''}`),
+      based
+        ? 'Читай Read / Grep / Glob и `git log` / `git show` / `git grep` в этих папках. Ветки не переключай, fetch/pull не делай, ничего не меняй.'
+        : 'Читай Read / Grep / Glob и `git log` / `git show` / `git grep`. Ветки не переключай, fetch/pull не делай.');
   } else {
     L.push('', 'Локального клона репозитория нет — план по задаче, вики и Jira/Confluence; где нужен код, отметь это в плане.');
   }

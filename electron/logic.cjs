@@ -752,6 +752,46 @@ function projectForIssue(projects, issueKey) {
   return (projects || []).find((x) => String(x.jiraProject).trim().toUpperCase() === p) || null;
 }
 
+/**
+ * Линия (hq/dev), от которой строить план задачи, — подсказка по тексту задачи; человек может выбрать другую.
+ * 1) метка, версия или компонент с именем линии; 2) явные упоминания ветки в заголовке, описании и комментариях
+ * (origin/dev, «ветка dev», into dev, `dev`, NHQ-1-dev) — свежие комментарии весят больше; иначе — первая линия проекта.
+ * «HQ» как название продукта ветку не означает, поэтому голое слово не считается. → { line, reason }
+ */
+function suggestPlanLine(issue, lines = ['hq', 'dev']) {
+  const f = issue?.fields || {};
+  const ls = (lines?.length ? lines : ['hq']).map((l) => String(l).toLowerCase());
+  const tags = [...(f.labels || []), ...(f.fixVersions || []).map((v) => v?.name), ...(f.components || []).map((c) => c?.name)]
+    .map((x) => String(x || '').toLowerCase().trim());
+  const tag = ls.find((l) => tags.includes(l));
+  if (tag) return { line: tag, reason: `метка или версия задачи «${tag}»` };
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, (c) => `\\${c}`);
+  const comments = (f.comment?.comments || []).slice(-8).map((c) => String(c.body || ''));
+  const texts = [f.summary, f.description, ...comments].map((t) => String(t || ''));
+  const score = Object.fromEntries(ls.map((l) => [l, 0]));
+  texts.forEach((t, idx) => {
+    const w = idx < 2 ? 1 : 1 + (idx - 1) / comments.length; // последние комментарии весомее
+    for (const l of ls) {
+      const L = esc(l);
+      // границы слова через \p{L}: \b в JS не видит кириллицу
+      const B = '(?<![\\p{L}\\d_])', E = '(?![\\p{L}\\d_])', Q = '[`\'"«»]';
+      const re = new RegExp([
+        `origin/${L}${E}`,
+        `${B}(?:branch|into|target(?:\\s+branch)?|base|ветк\\p{L}*|линия|линию|база|базу)[\\s:]+${Q}?${L}${E}`,
+        `${B}${Q}?${L}${Q}?\\s+(?:branch|ветк\\p{L}*)${E}`,
+        `\`${L}\``,
+        `${B}[a-z][a-z0-9]+-\\d+-${L}${E}`,
+      ].join('|'), 'giu');
+      score[l] += (t.match(re) || []).length * w;
+    }
+  });
+  const best = ls.slice().sort((a, b) => score[b] - score[a])[0];
+  if (score[best] > 0 && ls.every((l) => l === best || score[l] < score[best])) {
+    return { line: best, reason: `в задаче упомянута ветка ${best}` };
+  }
+  return { line: ls[0], reason: 'по умолчанию — в задаче ветка не указана' };
+}
+
 /** Линия (hq/dev) по целевой ветке MR в настройках репозитория. */
 function lineForTarget(repoCfg, targetBranch) {
   const bases = repoCfg?.bases || {};
@@ -1573,7 +1613,7 @@ module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
-  projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
+  projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,

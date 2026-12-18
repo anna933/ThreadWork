@@ -1322,3 +1322,25 @@ test('lastTaskPlan: план из более раннего ответа, есл
   assert.equal(L.lastTaskPlan(['нет', '']), null);
   assert.equal(L.lastTaskPlan(undefined), null);
 });
+
+test('suggestPlanLine: линия плана по тексту задачи', () => {
+  const { suggestPlanLine } = require('../electron/logic.cjs');
+  const iss = (fields) => ({ fields: { summary: '', description: '', ...fields } });
+  // название продукта HQ — не ветка: по умолчанию первая линия
+  assert.deepEqual(suggestPlanLine(iss({ summary: 'Merchant ID in HQ', description: 'Show it in HQ admin' }), ['hq', 'dev']).line, 'hq');
+  assert.match(suggestPlanLine(iss({ summary: 'x' }), ['hq', 'dev']).reason, /по умолчанию/);
+  // метка/версия
+  assert.equal(suggestPlanLine(iss({ labels: ['dev'] }), ['hq', 'dev']).line, 'dev');
+  assert.equal(suggestPlanLine(iss({ fixVersions: [{ name: 'DEV' }] }), ['hq', 'dev']).line, 'dev');
+  // явные упоминания ветки
+  assert.equal(suggestPlanLine(iss({ description: 'Делать от ветки dev, потом MR в dev' }), ['hq', 'dev']).line, 'dev');
+  assert.equal(suggestPlanLine(iss({ description: 'merge into dev' }), ['hq', 'dev']).line, 'dev');
+  assert.equal(suggestPlanLine(iss({ description: 'see origin/dev and `dev` branch' }), ['hq', 'dev']).line, 'dev');
+  assert.equal(suggestPlanLine(iss({ description: 'continue NHQ-5981-dev' }), ['hq', 'dev']).line, 'dev');
+  assert.equal(suggestPlanLine(iss({ description: 'target branch: hq' }), ['hq', 'dev']).line, 'hq');
+  // «на dev стенде» — не ветка
+  assert.equal(suggestPlanLine(iss({ description: 'проверить на dev стенде' }), ['hq', 'dev']).line, 'hq');
+  // свежий комментарий перевешивает описание
+  const r = suggestPlanLine(iss({ description: 'ветка hq', comment: { comments: [{ body: 'нет, делаем в ветке dev' }] } }), ['hq', 'dev']);
+  assert.equal(r.line, 'dev');
+});
