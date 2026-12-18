@@ -1,4 +1,5 @@
 import React from 'react';
+import { splitLinks } from './links.mjs';
 
 export const api = window.api;
 
@@ -60,14 +61,30 @@ export function CopyBtn({ text, label }) {
   return <button className={`copyline ${done ? 'done' : ''}`} title="Копировать" onClick={onCopy}>{done ? '✓' : '⧉'}</button>;
 }
 
+/** Ссылка из текста ответа: открывается во внешнем браузере (MR, задачи Jira и т.п.). */
+function Link({ url, children }) {
+  return <a href={url} title={url} onClick={(e) => { e.preventDefault(); e.stopPropagation(); open(url); }}>{children}</a>;
+}
+
+/** Ссылки в куске текста → <a>, остальное как есть. */
+function linkify(s, key) {
+  const parts = splitLinks(s);
+  if (parts.length === 1 && !parts[0].url) return s;
+  return <React.Fragment key={key}>{parts.map((p, i) => (p.url ? <Link key={i} url={p.url}>{p.text}</Link> : p.text))}</React.Fragment>;
+}
+
 function inline(s) {
   return s.split(/(\*\*[^*]+\*\*|`[^`]+`|(?:^|\s)_[^_]+_(?=\s|$))/g).map((part, k) => {
     if (!part) return null;
-    if (/^\*\*.+\*\*$/.test(part)) return <b key={k}>{part.slice(2, -2)}</b>;
-    if (/^`.+`$/.test(part)) return <code key={k}>{part.slice(1, -1)}</code>;
+    if (/^\*\*.+\*\*$/.test(part)) return <b key={k}>{linkify(part.slice(2, -2))}</b>;
+    if (/^`.+`$/.test(part)) {
+      const code = part.slice(1, -1);
+      // `https://…` целиком — тоже ссылка
+      return /^https?:\/\/\S+$/.test(code) ? <Link key={k} url={code}><code>{code}</code></Link> : <code key={k}>{code}</code>;
+    }
     const it = part.match(/^(\s?)_(.+)_$/);
-    if (it) return <span key={k}>{it[1]}<i>{it[2]}</i></span>;
-    return part;
+    if (it) return <span key={k}>{it[1]}<i>{linkify(it[2])}</i></span>;
+    return linkify(part, k);
   });
 }
 

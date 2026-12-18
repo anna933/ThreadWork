@@ -1359,3 +1359,21 @@ test('isTaskFileEdit: файл задачи в .claude/tasks своего worktr
   assert.equal(L.isTaskFileEdit('Edit', {}, roots), false);
 });
 
+
+test('splitLinks: голые URL и [текст](url) в ответе Claude', async () => {
+  const { splitLinks } = await import('../src/links.mjs');
+  assert.deepEqual(splitLinks('hq: https://git.netevia.dev/hq/hq/-/merge_requests/1019 (`NHQ-6774-hq` → `hq`)'), [
+    { text: 'hq: ' },
+    { text: 'https://git.netevia.dev/hq/hq/-/merge_requests/1019', url: 'https://git.netevia.dev/hq/hq/-/merge_requests/1019' },
+    { text: ' (`NHQ-6774-hq` → `hq`)' },
+  ]);
+  // хвостовая точка и непарная скобка — не часть ссылки
+  assert.deepEqual(splitLinks('MR (https://x.dev/mr/396). Дальше'), [
+    { text: 'MR (' }, { text: 'https://x.dev/mr/396', url: 'https://x.dev/mr/396' }, { text: '). Дальше' },
+  ]);
+  assert.deepEqual(splitLinks('см. [MR 396](https://x.dev/mr/396), потом'), [
+    { text: 'см. ' }, { text: 'MR 396', url: 'https://x.dev/mr/396' }, { text: ', потом' },
+  ]);
+  assert.deepEqual(splitLinks('без ссылок'), [{ text: 'без ссылок' }]);
+  assert.deepEqual(splitLinks(''), []);
+});
