@@ -1312,3 +1312,13 @@ test('pickRun: «Разработка» без перехода открывае
   assert.equal(P.waitsForMe({ planAsk: { state: 'ask' } }), true);
   assert.equal(P.waitsForMe({ findingAsks: [{ state: 'done' }] }), false);
 });
+
+test('lastTaskPlan: план из более раннего ответа, если последний без плана (NHQ-6986)', () => {
+  const plan = `${L.TASK_PLAN_START}\n## Summary\nDo it\n${L.TASK_PLAN_END}`;
+  assert.equal(L.lastTaskPlan([`Русский план\n${plan}`, 'Закончился поиск. План выше без изменений.']), '## Summary\nDo it');
+  // свежий план важнее старого
+  const plan2 = `${L.TASK_PLAN_START}\nv2\n${L.TASK_PLAN_END}`;
+  assert.equal(L.lastTaskPlan([plan, plan2, 'ok']), 'v2');
+  assert.equal(L.lastTaskPlan(['нет', '']), null);
+  assert.equal(L.lastTaskPlan(undefined), null);
+});

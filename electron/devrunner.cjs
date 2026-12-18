@@ -8,7 +8,7 @@ const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError } = require('./logic.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -216,6 +216,7 @@ class DevRunner extends EventEmitter {
     if (job.kind === 'review') { r.approvalAsks = []; r.findingAsks = []; }
     if (job.kind === 'plan') r.planAsk = null;
     r.report = '';
+    r.planTexts = []; // все ответы Claude за это задание: план мог быть не в последнем
     this.log(r, { kind: 'user', text: note });
     this.pump();
     return this.summary(r);
@@ -286,7 +287,8 @@ class DevRunner extends EventEmitter {
 
   /** После запуска плана: план есть и вопросов нет → ждём подтверждения человека кнопкой в чате; сам не публикуем. */
   async handlePlan(r) {
-    const text = extractTaskPlan(r.report);
+    const text = lastTaskPlan([...(r.planTexts || []), r.report]);
+    r.planTexts = []; // в runs.json не храним
     if (!text) {
       if (!r.needsAnswer) this.log(r, { kind: 'error', text: `Claude не вывел план между ${TASK_PLAN_START} и ${TASK_PLAN_END} — попроси в чате вывести его целиком` });
       return;
@@ -1176,6 +1178,7 @@ class DevRunner extends EventEmitter {
               r.costUsd = (r.costUsd || 0) + (e.costUsd || 0);
               if (e.sessionId) r.sessionId = e.sessionId;
               r.report = e.text;
+              if (r.line === 'plan') (r.planTexts ||= []).push(e.text);
             }
             this.log(r, tag ? { ...e, text: tag + e.text, ...(e.label ? { label: tag + e.label } : {}) } : e);
           }

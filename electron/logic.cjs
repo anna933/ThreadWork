@@ -1344,6 +1344,19 @@ function extractTaskPlan(text) {
   return body.trim() ? body : null;
 }
 
+/**
+ * План из нескольких ответов одного запуска: берём последний ответ, где план есть.
+ * Claude в одном `-p` может ответить дважды (после плана закончилась фоновая задача — короткий ответ без плана),
+ * и тогда в последнем ответе плана нет, хотя он уже выведен (NHQ-6986).
+ */
+function lastTaskPlan(texts) {
+  for (let k = (texts || []).length - 1; k >= 0; k--) {
+    const p = extractTaskPlan(texts[k]);
+    if (p) return p;
+  }
+  return null;
+}
+
 // Подпись под планом, который ThreadWork публикует комментарием в Jira: по ней план находится снова
 const TASK_PLAN_SIGNATURE = '_Prepared with Claude Code via ThreadWork._';
 
@@ -1563,5 +1576,5 @@ module.exports = {
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,
-  TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
+  TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };
