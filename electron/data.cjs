@@ -58,15 +58,8 @@ function reviewersOf(issue, s) {
   return { l1: personName(u1), l2: personName(u2), l1Id: u1?.accountId, l2Id: u2?.accountId };
 }
 
-const keyMrCache = new Map();
-/** MR задачи по ключу: кэш 15 мин (пусто — 5 мин, вдруг MR скоро появится). */
-async function mrsForKeyCached(key) {
-  const c = keyMrCache.get(key);
-  if (c && Date.now() - c.at < (c.list.length ? 15 : 5) * 60000) return c.list;
-  const list = await gitlab.mrsForKey(key);
-  keyMrCache.set(key, { at: Date.now(), list });
-  return list;
-}
+/** MR задачи по ключу: кэш 15 мин (пусто — 5 мин), общий для доски и очереди ревью. */
+const mrsForKeyCached = L.createKeyCache((key) => gitlab.mrsForKey(key));
 
 async function loadBoard(agentSecondsByKey = {}) {
   const ctx = await context();
@@ -130,7 +123,7 @@ async function loadReviews() {
   const results = await gitlab.mapLimit(queue, 4, async (it) => {
     let all = boardByKey[it.key] || [];
     let list = all.filter((m) => m.state === 'opened');
-    if (!list.length) { all = await gitlab.mrsForKey(it.key); list = all.filter((m) => m.state === 'opened'); }
+    if (!list.length) { all = await mrsForKeyCached(it.key); list = all.filter((m) => m.state === 'opened'); }
     // открытых MR нет, а смерженные есть — ревьюить нечего, хотя в Jira задача ещё в Code Review
     if (!list.length && all.some((m) => m.state === 'merged')) return null;
     const det = await gitlab.mapLimit(list, 4, gitlab.mrDetails);

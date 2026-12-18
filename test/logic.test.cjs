@@ -1044,6 +1044,20 @@ test('splitQueueResults: ошибка по одной задаче не лома
   assert.deepEqual(r.failed, [{ key: 'NHQ-2', error: 'GitLab 502' }]);
 });
 
+test('createKeyCache: повтор из кэша, пустое живёт меньше, при отказе GitLab — старый ответ', async () => {
+  let t = 0; const calls = []; let fail = false;
+  const get = L.createKeyCache(async (k) => { calls.push(k); if (fail) throw new Error('too many'); return k === 'E' ? [] : [{ id: k }]; },
+    { fullMs: 100, emptyMs: 10, now: () => t });
+  assert.deepEqual(await get('A'), [{ id: 'A' }]);
+  await get('A'); await get('E');
+  assert.deepEqual(calls, ['A', 'E']);
+  t = 20; await get('A'); await get('E');
+  assert.deepEqual(calls, ['A', 'E', 'E']);
+  t = 200; fail = true;
+  assert.deepEqual(await get('A'), [{ id: 'A' }]);
+  await assert.rejects(get('B'), /too many/);
+});
+
 test('isAuthError: истёкший или отсутствующий вход Claude Code, а не любая ошибка', () => {
   assert.ok(L.isAuthError('Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.'));
   assert.ok(L.isAuthError('Invalid API key · Please run /login'));
