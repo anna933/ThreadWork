@@ -1390,3 +1390,18 @@ test('splitLinks: голые URL и [текст](url) в ответе Claude', a
   assert.deepEqual(splitLinks('без ссылок'), [{ text: 'без ссылок' }]);
   assert.deepEqual(splitLinks(''), []);
 });
+
+test('mrLinksOf и runMrs: MR запуска, без повторов; без своих — открытые MR задачи', async () => {
+  const a = { ref: 'hq!1', url: 'https://g/hq/-/merge_requests/1' }, b = { ref: 'hq.tests!2', url: 'https://g/t/-/merge_requests/2' };
+  assert.deepEqual(L.mrLinksOf({ kind: 'review', mrs: [a, b] }), [a, b]);
+  assert.deepEqual(L.mrLinksOf({ kind: 'threads', mr: a }, [a]), [a]);
+  assert.deepEqual(L.mrLinksOf({ kind: 'reviewfix', items: [{ mr: b }] }, [a]), [a, b]);
+  assert.deepEqual(L.mrLinksOf({ kind: 'message' }), []);
+  const { runMrs } = await import('../src/mrlinks.mjs');
+  assert.deepEqual(runMrs({ key: 'NHQ-1', mrLinks: [a], approvalAsks: [{ ...a, state: 'ask' }, { ...b }] }), [a, b]);
+  const issues = [{ key: 'NHQ-2', mrs: [{ ...a, state: 'merged' }, { ...b, state: 'opened' }] }, { key: 'NHQ-3', mrs: [a] }];
+  assert.deepEqual(runMrs({ key: 'NHQ-2' }, issues), [b]);
+  assert.deepEqual(runMrs({ key: 'NHQ-3' }, issues), [a]);
+  assert.deepEqual(runMrs({ key: 'NHQ-9' }, issues), []);
+  assert.deepEqual(runMrs({ key: 'NHQ-1', mrLinks: [{ ref: 'x', url: 'javascript:alert(1)' }] }), []);
+});

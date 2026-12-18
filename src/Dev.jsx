@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings, PlanAsk, pendingPlan, PermissionAsks, pendingPermissions } from './ui.jsx';
+import { api, open, Chip, Modal, fmtDur, ago, RUN_STATUS, renderMd, ApprovalAsks, pendingAsks, FindingsAsks, pendingFindings, PlanAsk, pendingPlan, PermissionAsks, pendingPermissions } from './ui.jsx';
 import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
+import { runMrs } from './mrlinks.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
 import { buildChat, groupSummary, toolCategory, toolLabel, liveStatus, TOOL_ICON } from './chatview.mjs';
@@ -156,7 +157,17 @@ function AttachSession({ onClose, onDone }) {
 const needsMe = (r) => r.needsAnswer || pendingPermissions(r).length > 0 || pendingFindings(r).length > 0 || pendingAsks(r).length > 0 || pendingPlan(r);
 const lineLabel = (r) => (r.line === 'review' ? 'ревью' : r.line === 'plan' ? 'план' : r.imported ? 'Claude Code' : r.line);
 
-export default function Dev({ runs, focus, seen, markSeen }) {
+/** «Открыть MR» в шапке запуска: один MR — он, несколько — все сразу, в браузере. */
+function OpenMrButton({ mrs }) {
+  if (!mrs.length) return null;
+  return (
+    <button title={mrs.map((m) => m.ref).join(', ')} onClick={() => mrs.forEach((m) => open(m.url))}>
+      {mrs.length > 1 ? `Открыть MR (${mrs.length})` : 'Открыть MR'}
+    </button>
+  );
+}
+
+export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
   // без перехода к конкретному чату — «Мои» и тот, где Claude сейчас работает (devpick.mjs)
   const [sel, setSel] = useState(() => focus?.id || pickRun(runs, 'mine')?.id);
   const [scope, setScope] = useState(() => { const f = runs.find((r) => r.id === focus?.id); return f && isOthers(f) ? 'others' : 'mine'; });
@@ -295,6 +306,7 @@ function RunDetail({ run }) {
         <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
           {active && <button onClick={act(() => api.devStop(run.id))}>Стоп</button>}
           <button onClick={act(() => api.devTerminal(run.id))}>Терминал</button>
+          <OpenMrButton mrs={runMrs(run, issues)} />
           <button className={showTime ? 'primary' : ''} onClick={() => setShowTime((v) => !v)}>Время → Tempo</button>
           {!isReview && !isPlan && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
           {!isReview && !isPlan && !run.imported && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
