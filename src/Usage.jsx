@@ -41,7 +41,7 @@ export function LimitsBar({ context, agents, procCount = 0 }) {
         {agents?.finished ? <span className="faint xs"> · готово {agents.finished}</span> : null}
         {procCount > 1 ? <span className="faint xs"> · процессов Claude {procCount}</span> : null}
       </span>
-      <span className="usage-item" title={ctx ? `${ctx.tokens.toLocaleString('ru')} из ${ctx.window.toLocaleString('ru')} токенов${ctx.model ? ` · ${ctx.model}` : ''}` : 'Появится после первого ответа Claude в этой сессии'}>
+      <span className="usage-item" title={ctx ? `${ctx.tokens.toLocaleString('ru')} из ${ctx.window.toLocaleString('ru')} токенов${ctx.compactWindow ? ` — порог сжатия autoCompactWindow, окно модели ${(ctx.modelWindow || 0).toLocaleString('ru')}` : ''}${ctx.model ? ` · ${ctx.model}` : ''}` : 'Появится после первого ответа Claude в этой сессии'}>
         <span className="faint">Контекст</span>{' '}
         {ctx ? <><b className={tone(ctx.pct)}>{ctx.pct}%</b><Meter used={ctx.pct} /><span className="faint xs">{kTok(ctx.tokens)} / {kTok(ctx.window)}</span></> : <span className="faint">—</span>}
       </span>
