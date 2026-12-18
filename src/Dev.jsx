@@ -4,7 +4,7 @@ import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
-import { runMrs } from './mrlinks.mjs';
+import { runMrs, pushWaits } from './mrlinks.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
 import { buildChat, groupSummary, toolCategory, toolLabel, liveStatus, TOOL_ICON } from './chatview.mjs';
@@ -223,6 +223,7 @@ export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
                   : pendingPlan(r) ? <Chip tone="ok">📝 план: в Jira?</Chip>
                   : r.planAsk?.state === 'published' && r.status === 'done' ? <Chip tone="ok">📝 план в Jira</Chip>
+                  : pushWaits(r).length ? <Chip tone="warn">⬆ ждёт пуша</Chip>
                   : <Chip tone={tone}>{text}</Chip>}
               </div>
               <div className="small">{r.summary}</div>
@@ -233,6 +234,38 @@ export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
       </div>
       {run ? <RunDetail key={run.id} run={run} issues={issues} /> : <div className="empty" style={{ flex: 1 }}>Выбери запуск слева</div>}
     </>
+  );
+}
+
+/** Карточка в конце чата: в ветках есть то, чего нет в GitLab, — кнопка «Push и MR» прямо здесь. */
+function PushWait({ run, onPush }) {
+  const [busy, setBusy] = useState(false);
+  const waits = pushWaits(run);
+  if (!waits.length) return null;
+  const canPush = waits.some((w) => w.unpushed > 0);
+  const n = (k, one, few, many) => `${k} ${k % 10 === 1 && k % 100 !== 11 ? one : k % 10 >= 2 && k % 10 <= 4 && (k % 100 < 10 || k % 100 >= 20) ? few : many}`;
+  return (
+    <div className="msg claude">
+      <div className="who">Ждёт пуша в GitLab</div>
+      <div className="bubble ask perm">
+        {waits.map((w) => (
+          <div key={w.name} className="approve-row">
+            <span><b>{w.name}</b> <span className="xs muted">{w.branch}</span></span>
+            <span className="xs">
+              {w.unpushed > 0 && n(w.unpushed, 'коммит не запушен', 'коммита не запушено', 'коммитов не запушено')}
+              {w.unpushed > 0 && w.uncommitted > 0 && ' · '}
+              {w.uncommitted > 0 && n(w.uncommitted, 'файл без коммита', 'файла без коммита', 'файлов без коммита')}
+            </span>
+          </div>
+        ))}
+        {waits.some((w) => w.uncommitted > 0) && <div className="xs muted" style={{ marginTop: 6 }}>Репозиторий с правками без коммита «Push и MR» пропустит — попроси Claude закоммитить.</div>}
+        {canPush && (
+          <div style={{ marginTop: 8 }}>
+            <button className="primary" disabled={busy} onClick={async () => { setBusy(true); try { await onPush(); } finally { setBusy(false); } }}>{busy ? 'Пушу…' : 'Push и MR'}</button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -249,7 +282,7 @@ function RunDetail({ run, issues = [] }) {
 
   // Лог подгружаем при изменении записи (update приходит без лога)
   useEffect(() => { api.devLog(run.id).then(setLog); }, [run.id, run.logSize, run.updatedAt]);
-  useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingPermissions(run).length, pendingAsks(run).length, pendingFindings(run).length, run.planAsk?.state, active]);
+  useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingPermissions(run).length, pendingAsks(run).length, pendingFindings(run).length, run.planAsk?.state, active, pushWaits(run).length]);
   const { chat, turnStart } = timeChat(buildChat(log), { open: active });
   const live = active ? liveStatus(log) : null;
   // живой счётчик идущего хода
@@ -360,6 +393,7 @@ function RunDetail({ run, issues = [] }) {
         <FindingsAsks run={run} />
         <ApprovalAsks run={run} />
         {!active && <PlanAsk run={run} />}
+        {!run.needsAnswer && <PushWait run={run} onPush={act(() => api.devPushMr(run.id))} />}
         {active && (
           <div className="typing">
             <span className="spark">✻</span>

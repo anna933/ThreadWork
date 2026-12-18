@@ -18,3 +18,17 @@ export function runMrs(run, issues = []) {
   for (const m of opened.length ? opened : mrs) add(out, m);
   return out;
 }
+
+/**
+ * Что в ветках запуска ещё не в GitLab — для карточки «Ждёт пуша» в чате и метки в списке.
+ * Ревью и план веток не пушат; у идущего агента коммиты ещё меняются — тогда ничего.
+ * Возвращает [{ name, branch, unpushed, uncommitted }] только по репозиториям с незапушенными коммитами
+ * или незакоммиченными правками (неотслеживаемые файлы — сборочные хвосты, их не считаем).
+ */
+export function pushWaits(run) {
+  if (!run || run.line === 'review' || run.line === 'plan') return [];
+  if (['running', 'preparing', 'queued'].includes(run.status)) return [];
+  return (run.repos || [])
+    .filter((r) => r.git && (r.git.unpushed > 0 || r.git.uncommitted > 0))
+    .map((r) => ({ name: r.name, branch: r.branch, unpushed: r.git.unpushed || 0, uncommitted: r.git.uncommitted || 0 }));
+}

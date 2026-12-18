@@ -1420,3 +1420,22 @@ test('mrLinksOf и runMrs: MR запуска, без повторов; без с
   assert.deepEqual(runMrs({ key: 'NHQ-9' }, issues), []);
   assert.deepEqual(runMrs({ key: 'NHQ-1', mrLinks: [{ ref: 'x', url: 'javascript:alert(1)' }] }), []);
 });
+
+test('pushWaits: незапушенные коммиты и правки без коммита; не у ревью, плана и идущего агента', async () => {
+  const { pushWaits } = await import('../src/mrlinks.mjs');
+  const repos = [
+    { name: 'hq', branch: 'NHQ-1-hq', git: { commits: 6, unpushed: 1, uncommitted: 0, untracked: 3 } },
+    { name: 'hq.tests', branch: 'NHQ-1-hq', git: { commits: 2, unpushed: 0, uncommitted: 0, untracked: 5 } },
+    { name: 'core', branch: 'NHQ-1-core', git: { commits: 0, unpushed: 0, uncommitted: 2 } },
+    { name: 'none', branch: 'x' },
+  ];
+  assert.deepEqual(pushWaits({ status: 'done', line: 'hq', repos }), [
+    { name: 'hq', branch: 'NHQ-1-hq', unpushed: 1, uncommitted: 0 },
+    { name: 'core', branch: 'NHQ-1-core', unpushed: 0, uncommitted: 2 },
+  ]);
+  assert.deepEqual(pushWaits({ status: 'running', line: 'hq', repos }), []);
+  assert.deepEqual(pushWaits({ status: 'done', line: 'review', repos }), []);
+  assert.deepEqual(pushWaits({ status: 'done', line: 'plan', repos }), []);
+  assert.deepEqual(pushWaits({ status: 'done', line: 'hq', repos: [repos[1]] }), []);
+  assert.deepEqual(pushWaits(null), []);
+});
