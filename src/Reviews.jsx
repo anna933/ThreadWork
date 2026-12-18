@@ -1,15 +1,14 @@
 import React, { useState } from 'react';
-import { api, Chip, open, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, ApprovalAsks, FindingsAsks, ModelPicker, modelName } from './ui.jsx';
+import { api, Chip, open, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, ApprovalAsks, FindingsAsks, ModelPicker, modelName, useReviewChoice, setReviewChoice, TaskReviewModel } from './ui.jsx';
 import { MrBox } from './Board.jsx';
 
 export default function Reviews({ state, board, go, runsByKey = {} }) {
   const [mode, setMode] = useState('review');
   const [level, setLevel] = useState(0);
   const [who, setWho] = useState('humans');
-  const [model, setModel] = useState(() => localStorage.getItem('reviewModel') || '');
-  const pickModel = (m) => { localStorage.setItem('reviewModel', m); setModel(m); };
-  const [effort, setEffort] = useState(() => localStorage.getItem('reviewEffort') || '');
-  const pickEffort = (v) => { localStorage.setItem('reviewEffort', v); setEffort(v); };
+  const { model, effort } = useReviewChoice(null); // общий выбор; у задачи может быть свой
+  const pickModel = (m) => setReviewChoice(null, { model: m });
+  const pickEffort = (v) => setReviewChoice(null, { effort: v });
 
   return (
     <div className="scroll">
@@ -25,7 +24,7 @@ export default function Reviews({ state, board, go, runsByKey = {} }) {
         )}
         {(
           <label className="small muted" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-            Модель ревью
+            <span title="Для всех задач, где не выбрана своя модель (выбор у задачи — рядом с кнопкой ревью)">Модель ревью по умолчанию</span>
             <ModelPicker model={model} effort={effort} onModel={pickModel} onEffort={pickEffort} />
           </label>
         )}
@@ -35,7 +34,7 @@ export default function Reviews({ state, board, go, runsByKey = {} }) {
           </div>
         )}
       </div>
-      {mode === 'review' ? <ReviewQueue state={state} level={level} go={go} runsByKey={runsByKey} model={model} /> : <MyMrs board={board} who={who} go={go} runsByKey={runsByKey} />}
+      {mode === 'review' ? <ReviewQueue state={state} level={level} go={go} runsByKey={runsByKey} /> : <MyMrs board={board} who={who} go={go} runsByKey={runsByKey} />}
     </div>
   );
 }
@@ -44,14 +43,14 @@ export default function Reviews({ state, board, go, runsByKey = {} }) {
 // «Мой апрув стоит» и «жду автора» без изменений — пропускаем.
 const needsReview = (m) => m.state === 'opened' && !!m.review?.needsAction;
 
-async function startReview(i, mrs, go, model) {
+async function startReview(i, mrs, go, model, effort) {
   try {
-    const r = await api.devReview(i.key, i.summary, mrs.map((m) => mrForRunner(m, i.key, i.summary)), model, false, localStorage.getItem('reviewEffort') || '');
+    const r = await api.devReview(i.key, i.summary, mrs.map((m) => mrForRunner(m, i.key, i.summary)), model, false, effort);
     go('dev', { id: r.id });
   } catch (e) { alert(e.message); }
 }
 
-function ReviewQueue({ state, level, go, runsByKey, model }) {
+function ReviewQueue({ state, level, go, runsByKey }) {
   if (state.error && !state.data) return <div className="err">{state.error}</div>;
   if (!state.data) return <div className="empty">Загружаю очередь ревью…</div>;
   const items = state.data.items.filter((i) => !level || i.level === level);
@@ -86,7 +85,7 @@ function ReviewQueue({ state, level, go, runsByKey, model }) {
                   {!i.mrs.length && <span className="xs muted">нет открытых MR</span>}
                 </div>
               </div>
-              <ReviewActions i={i} run={(runsByKey[i.key] || []).find((r) => r.line === 'review')} go={go} model={model} />
+              <ReviewActions i={i} run={(runsByKey[i.key] || []).find((r) => r.line === 'review')} go={go} />
             </div>
           );
         })}
@@ -108,7 +107,8 @@ function ReviewQueue({ state, level, go, runsByKey, model }) {
   );
 }
 
-function ReviewActions({ i, run, go, model }) {
+function ReviewActions({ i, run, go }) {
+  const { model, effort } = useReviewChoice(i.key);
   const busy = run && ['queued', 'preparing', 'running'].includes(run.status);
   const [tone, text] = run ? RUN_STATUS[run.status] || ['neu', run.status] : [];
   const todo = i.mrs.filter(needsReview);
@@ -118,10 +118,11 @@ function ReviewActions({ i, run, go, model }) {
       {run && <FindingsAsks run={run} compact go={go} />}
       {run && <ApprovalAsks run={run} compact />}
       {run && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude: {text}</Chip>}
+      {todo.length > 0 && !busy && <TaskReviewModel taskKey={i.key} />}
       {todo.length > 0 ? (
         <button className="small" disabled={busy}
-          title={`/mr-review: ${todo.map((m) => m.ref).join(', ')}${skipped.length ? ` · пропущены (ревью не нужно): ${skipped.join(', ')}` : ''} · модель: ${model ? modelName(model) : 'по умолчанию Claude Code'} · замечания публикуются сразу`}
-          onClick={() => startReview(i, todo, go, model)}>
+          title={`/mr-review: ${todo.map((m) => m.ref).join(', ')}${skipped.length ? ` · пропущены (ревью не нужно): ${skipped.join(', ')}` : ''} · модель: ${model ? modelName(model) : 'по умолчанию Claude Code'} · усилие: ${effort || 'по умолчанию'} · замечания публикуются сразу`}
+          onClick={() => startReview(i, todo, go, model, effort)}>
           {busy ? 'Ревью идёт…' : `▶ Запустить ревью (${todo.length})`}
         </button>
       ) : i.mrs.length > 0 && <span className="xs muted">ревью не нужно</span>}

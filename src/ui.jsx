@@ -178,19 +178,70 @@ export function mrStatus(m) {
   return ['neu', m.draft ? 'draft' : 'открыт'];
 }
 
+/*
+ * Модель и усилие ревью. Общие — на вкладке «Ревью» (reviewModel / reviewEffort);
+ * у задачи можно выбрать свои — reviewModelByKey: { [key]: { model, effort } }. Своего выбора нет — берутся общие.
+ */
+const REVIEW_EVT = 'review-model-change';
+const readByKey = () => { try { return JSON.parse(localStorage.getItem('reviewModelByKey') || '{}') || {}; } catch { return {}; } };
+
+export function reviewChoice(key) {
+  const own = key ? readByKey()[key] : null;
+  if (own) return { model: own.model || '', effort: own.effort || '', own: true };
+  return { model: localStorage.getItem('reviewModel') || '', effort: localStorage.getItem('reviewEffort') || '', own: false };
+}
+
+/** Записать выбор: key — для задачи (null — сбросить к общему), без key — общий. */
+export function setReviewChoice(key, patch) {
+  if (key) {
+    const all = readByKey();
+    if (patch === null) delete all[key];
+    else { const cur = reviewChoice(key); all[key] = { model: cur.model, effort: cur.effort, ...patch }; }
+    localStorage.setItem('reviewModelByKey', JSON.stringify(all));
+  } else {
+    if ('model' in patch) localStorage.setItem('reviewModel', patch.model);
+    if ('effort' in patch) localStorage.setItem('reviewEffort', patch.effort);
+  }
+  window.dispatchEvent(new Event(REVIEW_EVT));
+}
+
+export function useReviewChoice(key) {
+  const [c, setC] = React.useState(() => reviewChoice(key));
+  React.useEffect(() => {
+    const upd = () => setC(reviewChoice(key));
+    upd();
+    window.addEventListener(REVIEW_EVT, upd);
+    return () => window.removeEventListener(REVIEW_EVT, upd);
+  }, [key]);
+  return c;
+}
+
+/** Выбор модели ревью для одной задачи; «×» — вернуть общий выбор с вкладки «Ревью». */
+export function TaskReviewModel({ taskKey }) {
+  const c = useReviewChoice(taskKey);
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }} onClick={(e) => e.stopPropagation()}
+      title={c.own ? `Своя модель ревью для ${taskKey}` : 'Модель ревью общая (вкладка «Ревью») — выбери, чтобы задать свою для этой задачи'}>
+      <ModelPicker model={c.model} effort={c.effort}
+        onModel={(m) => setReviewChoice(taskKey, { model: m })} onEffort={(v) => setReviewChoice(taskKey, { effort: v })} />
+      {c.own && <button className="link xs" title="Вернуть общую модель ревью" onClick={() => setReviewChoice(taskKey, null)}>×</button>}
+    </span>
+  );
+}
+
 /**
  * Саморевью: /mr-review по моим открытым MR задачи, параллельно, с публикацией.
  * Пропускает MR, где mr-review Summary уже есть на текущей ревизии (то же проверяет merge-gate).
  */
 export function SelfReviewButton({ i, run, go }) {
+  const { model, effort } = useReviewChoice(i.key);
   const mine = i.mrs.filter((m) => m.mine && m.state === 'opened');
   if (!mine.length) return null;
   const todo = mine.filter((m) => !m.mrReview?.current);
   const busy = run && ['queued', 'preparing', 'running'].includes(run.status);
-  const model = localStorage.getItem('reviewModel') || '';
   async function start(list) {
     try {
-      const r = await api.devReview(i.key, i.summary, list.map((m) => mrForRunner(m, i.key, i.summary)), model, true, localStorage.getItem('reviewEffort') || '');
+      const r = await api.devReview(i.key, i.summary, list.map((m) => mrForRunner(m, i.key, i.summary)), model, true, effort);
       go('dev', { id: r.id });
     } catch (e) { alert(e.message); }
   }
@@ -198,9 +249,10 @@ export function SelfReviewButton({ i, run, go }) {
   return (
     <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
       {run && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude: {text}</Chip>}
+      {!busy && <TaskReviewModel taskKey={i.key} />}
       {busy ? null : todo.length > 0 ? (
         <button className="small"
-          title={`/mr-review параллельно: ${todo.map((m) => m.ref).join(', ')}${todo.length < mine.length ? ` · уже есть на текущей ревизии: ${mine.filter((m) => m.mrReview?.current).map((m) => m.ref).join(', ')}` : ''} · модель: ${model || 'по умолчанию Claude Code'} · замечания публикуются сразу`}
+          title={`/mr-review параллельно: ${todo.map((m) => m.ref).join(', ')}${todo.length < mine.length ? ` · уже есть на текущей ревизии: ${mine.filter((m) => m.mrReview?.current).map((m) => m.ref).join(', ')}` : ''} · модель: ${model ? modelName(model) : 'по умолчанию Claude Code'} · усилие: ${effort || 'по умолчанию'} · замечания публикуются сразу`}
           onClick={(e) => { e.stopPropagation(); start(todo); }}>
           ▶ Саморевью ({todo.length})
         </button>
