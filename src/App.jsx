@@ -73,12 +73,12 @@ export default function App() {
     <div className="app">
       <div className="top">
         <span className="brand">ThreadWork</span>
-        <Tab id="board" tab={tab} set={setTab}>Доска</Tab>
-        <Tab id="reviews" tab={tab} set={setTab} n={reviewCount} tone="bad">Ревью</Tab>
-        <Tab id="dev" tab={tab} set={setTab} n={running} tone="acc" extra={<>{waiting ? <span className="badge c-bad" title="Claude ждёт ответа">❓ {waiting}</span> : null}{unread ? <span className="badge c-acc" title="Новые ответы Claude в чатах, которые ещё не открыты">● {unread}</span> : null}</>}>Разработка</Tab>
-        <Tab id="daily" tab={tab} set={setTab}>Дейлик</Tab>
-        <Tab id="time" tab={tab} set={setTab} n={timePending} tone="acc">Время</Tab>
-        <Tab id="settings" tab={tab} set={setTab}>Настройки</Tab>
+        <Tab id="board" tab={tab} set={go}>Доска</Tab>
+        <Tab id="reviews" tab={tab} set={go} n={reviewCount} tone="bad">Ревью</Tab>
+        <Tab id="dev" tab={tab} set={go} n={running} tone="acc" extra={<>{waiting ? <span className="badge c-bad" title="Claude ждёт ответа">❓ {waiting}</span> : null}{unread ? <span className="badge c-acc" title="Новые ответы Claude в чатах, которые ещё не открыты">● {unread}</span> : null}</>}>Разработка</Tab>
+        <Tab id="daily" tab={tab} set={go}>Дейлик</Tab>
+        <Tab id="time" tab={tab} set={go} n={timePending} tone="acc">Время</Tab>
+        <Tab id="settings" tab={tab} set={go}>Настройки</Tab>
         <span className="spacer" />
         <UsageWidget open={usageOpen} setOpen={setUsageOpen} />
         <span className="muted small" style={{ marginRight: 8 }}>

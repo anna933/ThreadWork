@@ -4,6 +4,7 @@ import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
+import { isOthers, pickRun } from './devpick.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
 import { buildChat, groupSummary, toolCategory, toolLabel, liveStatus, TOOL_ICON } from './chatview.mjs';
 
@@ -152,13 +153,12 @@ function AttachSession({ onClose, onDone }) {
   );
 }
 
-/** «Не мои» — ревью MR коллег; всё остальное (мои задачи, саморевью, подключённые сессии) — «Мои». */
-const isOthers = (r) => r.line === 'review' && !r.self;
 const needsMe = (r) => r.needsAnswer || pendingFindings(r).length > 0 || pendingAsks(r).length > 0 || pendingPlan(r);
 const lineLabel = (r) => (r.line === 'review' ? 'ревью' : r.line === 'plan' ? 'план' : r.imported ? 'Claude Code' : r.line);
 
 export default function Dev({ runs, focus, seen, markSeen }) {
-  const [sel, setSel] = useState(focus?.id || runs[0]?.id);
+  // без перехода к конкретному чату — «Мои» и тот, где Claude сейчас работает (devpick.mjs)
+  const [sel, setSel] = useState(() => focus?.id || pickRun(runs, 'mine')?.id);
   const [scope, setScope] = useState(() => { const f = runs.find((r) => r.id === focus?.id); return f && isOthers(f) ? 'others' : 'mine'; });
   useEffect(() => {
     if (!focus?.id) return;
@@ -170,6 +170,12 @@ export default function Dev({ runs, focus, seen, markSeen }) {
   const inScope = runs.filter((r) => (scope === 'others') === isOthers(r));
   const shown = inScope.filter((r) => matchesQuery(runSearchText(r), q));
   const run = runs.find((r) => r.id === sel && (scope === 'others') === isOthers(r));
+  // выбранный чат не из этого раздела (сменили «Мои»/«Не мои», запуски ещё грузились) — открыть подходящий
+  // (кроме чата из перехода, которого в списке ещё нет: только что запущен)
+  useEffect(() => {
+    if (run || (sel && sel === focus?.id && !runs.some((r) => r.id === sel))) return;
+    const p = pickRun(runs, scope); if (p) setSel(p.id);
+  }, [scope, run?.id, runs.length]);
   const [attachOpen, setAttachOpen] = useState(false);
   const unread = (r) => !!seen && isUnread(r, seen);
   // открытый чат — прочитан, в том числе когда новый ответ приходит, пока он открыт

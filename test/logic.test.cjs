@@ -1186,3 +1186,21 @@ test('periodRange/shiftPeriod/fmtHM: неделя с понедельника, �
   assert.equal(shiftPeriod('month', '2027-01-15', -1), '2026-12-01');
   assert.deepEqual([fmtHM(45), fmtHM(420), fmtHM(440)], ['45м', '7ч', '7ч 20м']);
 });
+
+test('pickRun: «Разработка» без перехода открывает мой чат, где Claude работает', async () => {
+  const P = await import('../src/devpick.mjs');
+  const others = { id: 'R@review', line: 'review', status: 'running' };
+  const selfReview = { id: 'S@review', line: 'review', self: true, status: 'done' };
+  const doneMine = { id: 'A@hq', line: 'hq', status: 'done' };
+  const asks = { id: 'B@hq', line: 'hq', status: 'done', needsAnswer: true };
+  const busy = { id: 'C@dev', line: 'dev', status: 'running' };
+  assert.equal(P.isOthers(others), true);
+  assert.equal(P.isOthers(selfReview), false, 'саморевью — моё');
+  assert.equal(P.pickRun([others, doneMine, asks, busy], 'mine').id, 'C@dev', 'сначала мой работающий, чужое ревью не берём');
+  assert.equal(P.pickRun([others, doneMine, asks], 'mine').id, 'B@hq', 'потом тот, что ждёт меня');
+  assert.equal(P.pickRun([others, doneMine, selfReview], 'mine').id, 'A@hq', 'иначе самый свежий мой');
+  assert.equal(P.pickRun([others, doneMine], 'others').id, 'R@review');
+  assert.equal(P.pickRun([others], 'mine'), null, 'моих нет');
+  assert.equal(P.waitsForMe({ planAsk: { state: 'ask' } }), true);
+  assert.equal(P.waitsForMe({ findingAsks: [{ state: 'done' }] }), false);
+});
