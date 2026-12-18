@@ -231,12 +231,12 @@ export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
           );
         })}
       </div>
-      {run ? <RunDetail key={run.id} run={run} /> : <div className="empty" style={{ flex: 1 }}>Выбери запуск слева</div>}
+      {run ? <RunDetail key={run.id} run={run} issues={issues} /> : <div className="empty" style={{ flex: 1 }}>Выбери запуск слева</div>}
     </>
   );
 }
 
-function RunDetail({ run }) {
+function RunDetail({ run, issues = [] }) {
   const [log, setLog] = useState([]);
   const [msg, setMsg] = useState('');
   const [diff, setDiff] = useState(null);
