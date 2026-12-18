@@ -283,17 +283,18 @@ function parseStreamLine(line) {
   const out = [];
   if (ev.type === 'system' && ev.subtype === 'init') {
     out.push({ kind: 'init', sessionId: ev.session_id, text: `Сессия ${ev.session_id}, модель ${ev.model || '?'}` });
+  } else if (ev.type === 'system' && ev.subtype === 'compact_boundary') {
+    out.push({ kind: 'compact', text: 'Контекст сжат' });
   } else if (ev.type === 'assistant') {
+    const parent = ev.parent_tool_use_id || undefined;
     for (const c of ev.message?.content || []) {
-      if (c.type === 'text' && c.text?.trim()) out.push({ kind: 'text', text: c.text });
-      else if (c.type === 'tool_use') out.push({ kind: 'tool', text: describeTool(c.name, c.input) });
+      // текст субагента — не ответ в чат, он виден в итоге агента
+      if (c.type === 'text' && c.text?.trim() && !parent) out.push({ kind: 'text', text: c.text });
+      else if (c.type === 'tool_use') out.push(toolEntry(c, parent));
     }
   } else if (ev.type === 'user') {
     for (const c of ev.message?.content || []) {
-      if (c.type === 'tool_result' && c.is_error) {
-        const t = typeof c.content === 'string' ? c.content : (c.content || []).map((x) => x.text || '').join('\n');
-        out.push({ kind: 'error', text: t.slice(0, 600) });
-      }
+      if (c.type === 'tool_result') out.push(toolResultEntry(c, ev.parent_tool_use_id || undefined));
     }
   } else if (ev.type === 'result') {
     out.push({
@@ -592,12 +593,14 @@ function sessionToLog(text, max = 400) {
     if (ev.isSidechain) continue;
     const t = Date.parse(ev.timestamp) || 0;
     if (ev.type === 'user') {
-      const s = cleanPromptText(ev.message?.content);
+      const results = Array.isArray(ev.message?.content) ? ev.message.content.filter((c) => c?.type === 'tool_result') : [];
+      for (const c of results) out.push({ t, ...toolResultEntry(c) });
+      const s = results.length ? '' : cleanPromptText(ev.message?.content);
       if (s) out.push({ t, kind: 'user', text: s });
     } else if (ev.type === 'assistant') {
       for (const c of ev.message?.content || []) {
         if (c.type === 'text' && c.text?.trim()) out.push({ t, kind: 'text', text: c.text });
-        else if (c.type === 'tool_use') out.push({ t, kind: 'tool', text: describeTool(c.name, c.input) });
+        else if (c.type === 'tool_use') out.push({ t, ...toolEntry(c) });
       }
     }
   }
@@ -615,6 +618,79 @@ function describeTool(name, input = {}) {
     case 'TodoWrite': return `План: ${(input.todos || []).map((t) => (t.status === 'completed' ? '✓ ' : '• ') + t.content).join('; ')}`;
     default: return `${name} ${JSON.stringify(input).slice(0, 200)}`;
   }
+}
+
+const base = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || String(p || '');
+const clip = (v, n) => { const t = String(v ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
+const firstLine = (v) => String(v || '').split('\n')[0];
+/** getJiraIssue / get_jira_issue → «Get jira issue» */
+function humanize(id) {
+  const w = String(id || '').replace(/[_-]+/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim().toLowerCase();
+  return w.charAt(0).toUpperCase() + w.slice(1);
+}
+/** mcp__atlassian__getJiraIssue → { server: 'atlassian', tool: 'getJiraIssue' }; у серверов-коннекторов имя — UUID, его не показываем */
+function mcpName(name) {
+  const m = /^mcp__(.+?)__(.+)$/.exec(String(name || ''));
+  if (!m) return null;
+  const server = /^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(m[1]) ? 'MCP' : m[1].replace(/^claude[_-]ai[_-]/i, '').replace(/[_-]+/g, ' ');
+  return { server, tool: m[2] };
+}
+/** Правка как маленький diff (−старое / +новое) для карточки в чате. */
+function editDiff(name, input = {}) {
+  const lines = (pre, txt) => String(txt ?? '').split('\n').map((l) => pre + l);
+  let out = [];
+  if (name === 'Edit') out = [...lines('-', input.old_string), ...lines('+', input.new_string)];
+  else if (name === 'MultiEdit') for (const e of input.edits || []) out.push(...lines('-', e.old_string), ...lines('+', e.new_string), '');
+  else if (name === 'Write') out = lines('+', input.content);
+  else return undefined;
+  return clip(out.slice(0, 60).join('\n'), 2500);
+}
+
+/**
+ * Вызов инструмента → запись лога для чата в виде Claude: id (для связи с результатом), имя,
+ * подпись (label: описание команды, файл, запрос), деталь (команда, путь), diff правки, план (TodoWrite),
+ * parent — вызов внутри субагента. text — прежняя строка (поиск, старые версии).
+ */
+function toolEntry(c, parent) {
+  const name = c.name || '';
+  const input = c.input || {};
+  const e = { kind: 'tool', id: c.id, name, text: clip(describeTool(name, input), 600) };
+  if (parent) e.parent = parent;
+  const mcp = mcpName(name);
+  let label = ''; let detail = '';
+  switch (name) {
+    case 'Bash': label = input.description || firstLine(input.command); detail = input.command; break;
+    case 'PowerShell': label = input.description || firstLine(input.command); detail = input.command; break;
+    case 'Read': label = `Прочитал ${base(input.file_path)}`; detail = input.file_path; break;
+    case 'Edit': case 'MultiEdit': label = `Изменил ${base(input.file_path)}`; detail = input.file_path; break;
+    case 'Write': label = `Создал ${base(input.file_path)}`; detail = input.file_path; break;
+    case 'NotebookEdit': label = `Изменил ${base(input.notebook_path)}`; detail = input.notebook_path; break;
+    case 'Grep': label = `Поиск «${input.pattern}»`; detail = input.path || input.glob || ''; break;
+    case 'Glob': label = `Файлы ${input.pattern}`; detail = input.path || ''; break;
+    case 'WebFetch': label = 'Открыл страницу'; detail = input.url; break;
+    case 'WebSearch': label = `Поиск в интернете «${input.query}»`; break;
+    case 'Agent': case 'Task': label = input.description || 'Агент'; detail = input.subagent_type || ''; break;
+    case 'TodoWrite': label = 'План обновлён'; e.todos = (input.todos || []).map((t) => ({ content: t.content, status: t.status, active: t.activeForm })); break;
+    case 'Skill': label = `Навык ${input.skill || ''}`.trim(); detail = input.args || ''; break;
+    case 'ToolSearch': label = 'Загрузка инструментов'; detail = input.query || ''; break;
+    default:
+      if (mcp) { label = humanize(mcp.tool); e.server = mcp.server; detail = clip(JSON.stringify(input), 300); }
+      else { label = humanize(name); detail = clip(JSON.stringify(input), 300); }
+  }
+  e.label = clip(label, 200);
+  if (detail) e.detail = clip(detail, 1500);
+  const diff = editDiff(name, input);
+  if (diff) e.diff = diff;
+  return e;
+}
+
+/** Результат инструмента → запись лога: ошибки — kind 'error' (как раньше), остальное — 'toolres'; текст обрезан. */
+function toolResultEntry(c, parent) {
+  const t = typeof c.content === 'string' ? c.content
+    : (c.content || []).map((x) => (x.type === 'text' ? x.text || '' : x.type === 'image' ? '[картинка]' : '')).join('\n');
+  const e = { kind: c.is_error ? 'error' : 'toolres', id: c.tool_use_id, text: clip(String(t).trim(), c.is_error ? 1500 : 2000) };
+  if (parent) e.parent = parent;
+  return e;
 }
 
 /** Имя ветки по шаблону: {key}-{line} → NHQ-6774-hq */
@@ -1272,7 +1348,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,

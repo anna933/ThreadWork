@@ -64,7 +64,8 @@ export function timeChat(chat, { open = false } = {}) {
         if (from && to) x.ms = Math.max(0, to - from);
       }
       // ход подписываем у последнего ответа текстом; блок действий — только если ответа не было
-      if (x.type === 'claude' || label < 0 || out[label].type === 'act') label = i;
+      // карточка плана и заметка о сжатии подпись хода не получают
+      if (x.type === 'claude' || (x.type === 'act' && (label < 0 || out[label].type === 'act'))) label = i;
       turnEnd = endOf(x) || turnEnd;
     }
     prevEnd = endOf(x) || prevEnd;

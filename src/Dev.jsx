@@ -5,6 +5,7 @@ import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
+import { buildChat, groupSummary, toolCategory, toolLabel, liveStatus, TOOL_ICON } from './chatview.mjs';
 
 /** Шапка ревью: мой раунд по каждому MR и публикуются ли новые замечания сразу или идут мне на решение. */
 /** claude-opus-5[1m] → Opus 5 · 1M */
@@ -20,48 +21,89 @@ function reviewModeText(modes) {
   return modes.length === 1 ? one(modes[0]) : modes.map((m) => `${m.ref}: ${one(m)}`).join('; ');
 }
 
-/**
- * Лог запуска → сообщения чата: мои сообщения, ответы Claude и свёрнутые блоки его действий
- * (команды, правки, служебные строки) между ними.
- */
-function toChat(log) {
-  const out = [];
-  let act = null;
-  const flushAct = () => { if (act) { out.push(act); act = null; } };
-  for (const e of log) {
-    if (e.kind === 'user') { flushAct(); out.push({ type: 'user', text: e.text, t: e.t }); continue; }
-    if (e.kind === 'text') { flushAct(); out.push({ type: 'claude', text: e.text, t: e.t }); continue; }
-    if (e.kind === 'result') {
-      flushAct();
-      const last = out[out.length - 1];
-      const meta = { costUsd: e.costUsd, turns: e.turns, isError: e.isError };
-      if (last?.type === 'claude' && last.text.trim() === String(e.text || '').trim()) { last.meta = meta; last.tEnd = e.t; continue; }
-      // итог обычно повторяет последний ответ — не дублируем, а подписываем его
-      if (e.text) out.push({ type: 'claude', text: e.text, t: e.t, meta });
-      continue;
-    }
-    act ||= { type: 'act', items: [], errors: 0 };
-    act.items.push(e);
-    if (e.kind === 'error') act.errors++;
-  }
-  flushAct();
-  return out;
+/** Результат инструмента: длинный — свёрнут до нескольких строк, «Показать ещё» раскрывает. */
+function Output({ text, error }) {
+  const [more, setMore] = useState(false);
+  const long = text.length > 500 || text.split('\n').length > 8;
+  return (
+    <div className={`tout ${error ? 'err' : ''} ${long && !more ? 'clamped' : ''}`}>
+      <pre>{text}</pre>
+      {long && <button className="link tmore" onClick={() => setMore((v) => !v)}>{more ? 'Свернуть' : 'Показать ещё'}</button>}
+    </div>
+  );
 }
 
+/** Строка инструмента: значок, подпись, сервер MCP; раскрывается — команда, diff правки, результат, действия агента. */
+function ToolRow({ it }) {
+  const { e, res, children } = it;
+  const cat = toolCategory(e);
+  const err = res?.kind === 'error' || e.kind === 'error';
+  const showDetail = e.detail && e.detail !== toolLabel(e) && cat !== 'mcp';
+  const body = showDetail || e.diff || res?.text || children?.length || (cat === 'mcp' && e.detail);
+  const head = (
+    <>
+      <span className={`ticon ${cat}`}>{TOOL_ICON[cat]}</span>
+      <span className="tlabel">{toolLabel(e)}</span>
+      {e.server && <span className="tserver">• {e.server}</span>}
+      {children?.length > 0 && <span className="tserver">• {children.length} {children.length === 1 ? 'действие' : children.length < 5 ? 'действия' : 'действий'}</span>}
+      {err && <span className="bad tserver">• ошибка</span>}
+      {!res && e.id && <span className="tserver faint">…</span>}
+    </>
+  );
+  if (!body) return <div className="trow plain">{head}</div>;
+  return (
+    <details className={`trow ${err ? 'has-err' : ''}`}>
+      <summary>{head}</summary>
+      <div className="tbody">
+        {(showDetail || (cat === 'mcp' && e.detail)) && <pre className="tdetail">{cat === 'cmd' ? `$ ${e.detail}` : e.detail}</pre>}
+        {e.diff && (
+          <div className="tdiff">
+            {e.diff.split('\n').map((l, i) => <div key={i} className={l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : ''}>{l || ' '}</div>)}
+          </div>
+        )}
+        {children?.length > 0 && (
+          <div className="tchildren">
+            {children.map((c, i) => <div key={i} className="tchild"><span className={`ticon ${toolCategory(c)}`}>{TOOL_ICON[toolCategory(c)]}</span>{toolLabel(c)}</div>)}
+          </div>
+        )}
+        {res?.text && <Output text={res.text} error={res.kind === 'error'} />}
+      </div>
+    </details>
+  );
+}
+
+/** Группа действий подряд — свёрнута в строку-сводку, как в чате Claude. */
 function Activity({ a }) {
-  const last = a.items[a.items.length - 1];
   return (
     <details className={`act ${a.errors ? 'has-err' : ''}`}>
       <summary>
-        ⚙ {a.items.length} {a.items.length === 1 ? 'действие' : a.items.length < 5 ? 'действия' : 'действий'}
+        <span className="act-sum">{groupSummary(a.items)}</span>
         {a.errors ? <span className="bad"> · {a.errors} с ошибкой</span> : null}
-        {a.ms != null && <span title="сколько шёл этот блок действий"> · ⏱ {durText(a.ms)}</span>}
-        <span className="faint"> · {String(last.text).split('\n')[0].slice(0, 110)}</span>
+        {a.ms != null && <span className="faint" title="сколько шёл этот блок действий"> · {durText(a.ms)}</span>}
+        <span className="chev">›</span>
       </summary>
-      {a.items.map((e, i) => (
-        <div key={i} className={`act-line ${e.kind}`}>{e.kind === 'tool' ? '› ' : ''}{e.text}</div>
-      ))}
+      <div className="act-body">
+        {a.items.map((it, i) => (it.kind === 'tool'
+          ? <ToolRow key={i} it={it} />
+          : <div key={i} className={`act-line ${it.e.kind}`}>{it.e.text}</div>))}
+      </div>
     </details>
+  );
+}
+
+/** Карточка плана (последний TodoWrite): выполнено, в работе, впереди. */
+function PlanCard({ todos }) {
+  const done = todos.filter((t) => t.status === 'completed').length;
+  return (
+    <div className="plancard">
+      <div className="plancard-hd">План <span className="faint">· {done} из {todos.length}</span></div>
+      {todos.map((t, i) => (
+        <div key={i} className={`todo ${t.status}`}>
+          <span className="todo-mark" />
+          <span>{t.status === 'in_progress' && t.active ? t.active : t.content}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -190,7 +232,8 @@ function RunDetail({ run }) {
   // Лог подгружаем при изменении записи (update приходит без лога)
   useEffect(() => { api.devLog(run.id).then(setLog); }, [run.id, run.logSize, run.updatedAt]);
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log.length, run.needsAnswer, pendingAsks(run).length, pendingFindings(run).length, run.planAsk?.state, active]);
-  const { chat, turnStart } = timeChat(toChat(log), { open: active });
+  const { chat, turnStart } = timeChat(buildChat(log), { open: active });
+  const live = active ? liveStatus(log) : null;
   // живой счётчик идущего хода
   const [now, setNow] = useState(Date.now());
   useEffect(() => { if (!active) return; setNow(Date.now()); const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [active]);
@@ -265,6 +308,8 @@ function RunDetail({ run }) {
               {m.turnMs != null && <div className="stamp act-stamp">{clock(m.items[m.items.length - 1]?.t)} · <b>этап {durText(m.turnMs)}</b></div>}
             </React.Fragment>
           );
+          if (m.type === 'plan') return <PlanCard key={idx} todos={m.todos} />;
+          if (m.type === 'note') return <div key={idx} className="chat-note">{m.text}</div>;
           if (m.type === 'user') return (
             <div key={idx} className="msg me">
               <div className="bubble">{m.text}</div>
@@ -273,7 +318,6 @@ function RunDetail({ run }) {
           );
           return (
             <div key={idx} className="msg claude">
-              <div className="who">Claude</div>
               <div className={`bubble ${m.meta?.isError ? 'err-bubble' : ''}`}>
                 {/* строки «QUESTION:» показываем в карточке вопросов ниже, а не дважды */}
                 {/* у плана английский блок для Jira — в карточке «План задачи», в чате — только русская версия */}
@@ -296,7 +340,14 @@ function RunDetail({ run }) {
         <FindingsAsks run={run} />
         <ApprovalAsks run={run} />
         {!active && <PlanAsk run={run} />}
-        {active && <div className="typing"><span /><span /><span /> Claude {run.status === 'queued' ? 'в очереди' : run.status === 'preparing' ? 'готовит рабочую папку' : 'работает'}…{turnStart ? <b className="stopwatch" title={`с ${clock(turnStart)}`}>{stopwatch(now - turnStart)}</b> : null}</div>}
+        {active && (
+          <div className="typing">
+            <span className="spark">✻</span>
+            <span className="typing-text">{run.status === 'queued' ? 'Claude в очереди' : run.status === 'preparing' ? 'Claude готовит рабочую папку' : live ? live.label : 'Claude думает'}</span>
+            {live?.t ? <span className="faint">{durText(now - live.t)}</span> : null}
+            {turnStart ? <b className="stopwatch" title={`ход идёт с ${clock(turnStart)}`}>{stopwatch(now - turnStart)}</b> : null}
+          </div>
+        )}
       </div>
       <LimitsBar context={run.context} agents={run.agents} procCount={run.procCount} />
       {files.length > 0 && (

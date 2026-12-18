@@ -199,6 +199,78 @@ test('parseStreamLine', () => {
   assert.equal(L.parseStreamLine('not json')[0].kind, 'raw');
 });
 
+test('parseStreamLine: инструменты для чата как в Claude — id, подпись, результат, субагент, сжатие', () => {
+  const [t] = L.parseStreamLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'git submodule update --init', description: 'Initializing submodules' } }] } }));
+  assert.equal(t.id, 'tu1');
+  assert.equal(t.label, 'Initializing submodules');
+  assert.equal(t.detail, 'git submodule update --init');
+  assert.equal(t.text, '$ git submodule update --init');
+  const [ok] = L.parseStreamLine(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: [{ type: 'text', text: 'done' }] }] } }));
+  assert.deepEqual([ok.kind, ok.id, ok.text], ['toolres', 'tu1', 'done']);
+  const [bad] = L.parseStreamLine(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu2', is_error: true, content: 'boom' }] } }));
+  assert.deepEqual([bad.kind, bad.id], ['error', 'tu2']);
+  // субагент: вызовы помечены parent, его текст в чат не идёт
+  const sub = L.parseStreamLine(JSON.stringify({ type: 'assistant', parent_tool_use_id: 'ag1', message: { content: [{ type: 'text', text: 'think' }, { type: 'tool_use', id: 's1', name: 'Read', input: { file_path: 'D:\\x\\a.cs' } }] } }));
+  assert.equal(sub.length, 1);
+  assert.equal(sub[0].parent, 'ag1');
+  assert.equal(sub[0].label, 'Прочитал a.cs');
+  assert.equal(L.parseStreamLine(JSON.stringify({ type: 'system', subtype: 'compact_boundary' }))[0].kind, 'compact');
+});
+
+test('toolEntry: MCP, правки с diff, план', () => {
+  const m = L.toolEntry({ id: '1', name: 'mcp__atlassian__getJiraIssue', input: { issueIdOrKey: 'NHQ-1' } });
+  assert.equal(m.label, 'Get jira issue');
+  assert.equal(m.server, 'atlassian');
+  assert.equal(L.toolEntry({ id: '2', name: 'mcp__af1bdb52-a0a0-4768-bcc4-0932d1bb6e4b__search', input: {} }).server, 'MCP');
+  const e = L.toolEntry({ id: '3', name: 'Edit', input: { file_path: 'src/a.js', old_string: 'x', new_string: 'y\nz' } });
+  assert.equal(e.label, 'Изменил a.js');
+  assert.equal(e.diff, '-x\n+y\n+z');
+  const p = L.toolEntry({ id: '4', name: 'TodoWrite', input: { todos: [{ content: 'A', status: 'completed', activeForm: 'Делаю A' }] } });
+  assert.deepEqual(p.todos, [{ content: 'A', status: 'completed', active: 'Делаю A' }]);
+});
+
+test('sessionToLog: результаты инструментов не становятся моими сообщениями', () => {
+  const text = [
+    JSON.stringify({ type: 'assistant', timestamp: '2026-12-18T10:00:00Z', message: { content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: 'x.js' } }] } }),
+    JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:01Z', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'body' }] } }),
+  ].join('\n');
+  assert.deepEqual(L.sessionToLog(text).map((x) => x.kind), ['tool', 'toolres']);
+});
+
+test('chatview: группы со сводкой, результаты, план, живой статус', async () => {
+  const V = await import('../src/chatview.mjs');
+  assert.equal(V.plural(1, ['команда', 'команды', 'команд']), 'команда');
+  assert.equal(V.plural(3, ['команда', 'команды', 'команд']), 'команды');
+  assert.equal(V.plural(12, ['команда', 'команды', 'команд']), 'команд');
+  const log = [
+    { t: 1, kind: 'user', text: 'go' },
+    { t: 2, kind: 'tool', id: 'b1', name: 'Bash', label: 'run', detail: 'ls' },
+    { t: 3, kind: 'toolres', id: 'b1', text: 'a b' },
+    { t: 4, kind: 'tool', id: 'b2', name: 'Bash', label: 'run2' },
+    { t: 5, kind: 'tool', id: 'r1', name: 'Read', label: 'Прочитал a' },
+    { t: 6, kind: 'error', id: 'r1', text: 'nope' },
+    { t: 7, kind: 'tool', id: 'm1', name: 'mcp__atlassian__getJiraIssue', server: 'atlassian', label: 'Get' },
+    { t: 8, kind: 'tool', id: 'td1', name: 'TodoWrite', todos: [{ content: 'A', status: 'pending' }] },
+    { t: 9, kind: 'tool', id: 'td2', name: 'TodoWrite', todos: [{ content: 'A', status: 'in_progress' }] },
+    { t: 10, kind: 'text', text: 'ok' },
+    { t: 11, kind: 'tool', id: 'ag', name: 'Agent', label: 'Explore' },
+    { t: 12, kind: 'tool', id: 'x', name: 'Grep', label: 'Поиск «q»', parent: 'ag' },
+  ];
+  const chat = V.buildChat(log);
+  assert.deepEqual(chat.map((x) => x.type), ['user', 'act', 'plan', 'claude', 'act']);
+  const g = chat[1];
+  assert.equal(g.errors, 1);
+  assert.equal(g.items[0].res.text, 'a b');
+  assert.equal(V.groupSummary(g.items), 'Выполнено 2 команды, прочитал 1 файл, план обновлён, использовано: atlassian');
+  assert.equal(chat[2].todos[0].status, 'in_progress');
+  assert.equal(chat[4].items[0].children.length, 1);
+  assert.deepEqual(V.liveStatus(log), { label: 'Explore · Поиск «q»', t: 11 });
+  assert.equal(V.liveStatus(log.slice(0, 4)).label, 'run2');
+  assert.equal(V.liveStatus(log.slice(0, 3)), null);
+  // старые записи лога без имени и id
+  assert.equal(V.groupSummary(V.buildChat([{ t: 1, kind: 'tool', text: '$ ls' }, { t: 2, kind: 'tool', text: 'Читает a' }])[0].items), 'Выполнена 1 команда, прочитал 1 файл');
+});
+
 test('branchName, lineForTarget, projectForIssue', () => {
   assert.equal(L.branchName('{key}-{line}', 'NHQ-6774', 'hq'), 'NHQ-6774-hq');
   const repo = { bases: { hq: 'hq', dev: 'main' } };
@@ -530,7 +602,7 @@ test('sessionMeta / sessionIssueKey / sessionToLog: файл сессии Claude
   assert.equal(L.sessionIssueKey({ title: '', gitBranch: 'claude/nhq-7001-hq' }, ['NHQ']), 'NHQ-7001');
   assert.equal(L.sessionIssueKey({ title: 'нет ключа' }, ['NHQ']), '');
   const log = L.sessionToLog(text);
-  assert.deepEqual(log.map((e) => e.kind), ['user', 'text', 'tool']);
+  assert.deepEqual(log.map((e) => e.kind), ['user', 'text', 'tool', 'toolres']); // результат инструмента — в чате у своей строки, не моё сообщение
   assert.equal(log[2].text, '$ git status');
   assert.ok(L.isUnder('d:/Source/Repos/SalesCentral/master', ['D:\\source\\repos\\SalesCentral']));
   assert.ok(!L.isUnder('D:\\source\\repos\\SalesCentralX', ['D:\\source\\repos\\SalesCentral']));

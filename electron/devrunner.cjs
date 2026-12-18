@@ -77,7 +77,8 @@ const REVIEW_ASK_SYSTEM_PROMPT = [
 
 const REVIEW_TOOLS = 'Bash(glab mr view:*),Bash(glab api:*),Bash(glab mr note:*),Bash(git fetch:*),Bash(git worktree:*),Bash(git remote:*),Bash(git submodule:*),Bash(git checkout --detach:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(git log:*),Bash(jq:*),Bash(grep:*),Bash(cd:*),Read,Grep,Glob,' + JIRA_READ_TOOLS.replace(/ /g, ',');
 
-const MAX_LOG = 1000;
+// записей лога: у каждого инструмента теперь и вызов, и результат (обрезанный) — запас вдвое больше прежнего
+const MAX_LOG = 2500;
 const isWin = process.platform === 'win32';
 const ACTIVE = ['preparing', 'running'];
 
@@ -1166,7 +1167,7 @@ class DevRunner extends EventEmitter {
               if (e.sessionId) r.sessionId = e.sessionId;
               r.report = e.text;
             }
-            this.log(r, tag ? { ...e, text: tag + e.text } : e);
+            this.log(r, tag ? { ...e, text: tag + e.text, ...(e.label ? { label: tag + e.label } : {}) } : e);
           }
         }
       });
