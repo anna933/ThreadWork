@@ -117,8 +117,9 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
   // кнопке «Исправить замечания» хватает и тредов Duo / отвеченного саморевью — они не входят в hasFindings
   const canFix = i.assignedToMe && reviewerThreads(i).length > 0;
   const state = cardState(i, conflictMrs, hasFindings, waiting);
-  // план — на карточке задач, до которых ещё не дошла разработка (в панели задачи кнопка есть всегда)
-  const canPlan = i.statusCategory !== 'done' && !i.mrs.length;
+  // план — на карточке задач, до которых ещё не дошла разработка (в панели задачи кнопка есть всегда);
+  // чужие MR задачи (тесты hq.tests, MR коллег) не значат, что моя разработка началась (NHQ-7067)
+  const canPlan = i.statusCategory !== 'done' && !hasMyMr(i);
   return (
     <div className={`card ${sel ? 'sel' : ''} ${state ? `st-${state}` : ''}`} onClick={onOpen}>
       <div className="head">
@@ -236,9 +237,14 @@ function PlanButton({ i, run, go, small }) {
   return <button className={cls} disabled={busy} title="Claude читает задачу, вики и код (только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {small ? (run ? 'План заново' : 'План') : run ? 'Составить план заново' : 'Составить план'}</button>;
 }
 
-/** Запуск разработки — только для моих задач, которые ещё не дошли до MR, ревью или тестирования. */
+/** Есть ли у задачи мой MR (я автор в GitLab). Чужие MR кнопки плана и разработки не прячут. */
+function hasMyMr(i) {
+  return i.mrs.some((m) => m.mine);
+}
+
+/** Запуск разработки — только для моих задач, которые ещё не дошли до моего MR, ревью или тестирования. */
 function canStartDev(i) {
-  return i.assignedToMe && i.statusCategory !== 'done' && !i.mrs.length && !i.level && !/ready|testing|released/i.test(i.status || '');
+  return i.assignedToMe && i.statusCategory !== 'done' && !hasMyMr(i) && !i.level && !/ready|testing|released/i.test(i.status || '');
 }
 
 async function resolveConflict(m, i, go) {
