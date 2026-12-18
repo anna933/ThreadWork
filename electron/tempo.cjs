@@ -1,7 +1,7 @@
 // Tempo Timesheets REST API v4: списание времени с атрибутом вида работы («Claude AI Development» и т. п.).
 // Токен — Tempo → Settings → API integration; хранится зашифрованным (safeStorage), как токен Jira.
 const store = require('./store.cjs');
-const { matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody } = require('./logic.cjs');
+const { matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody } = require('./logic.cjs');
 
 function cfg() {
   const token = store.getSecret('tempoToken');
@@ -40,7 +40,13 @@ async function claudeAttribute() {
 async function check() {
   reset();
   const m = await claudeAttribute();
-  return `атрибут «${m.name || m.key}»: найдено ${4 - m.missing.length} из 4${m.missing.length ? ` (нет: ${m.missing.join(', ')})` : ''}`;
+  const other = m.options.length - (4 - m.missing.length);
+  return `атрибут «${m.name || m.key}»: найдено ${4 - m.missing.length} из 4${m.missing.length ? ` (нет: ${m.missing.join(', ')})` : ''}${other > 0 ? `, других видов работы: ${other}` : ''}`;
+}
+
+/** Виды работы для ручного списания: «Claude AI …» и остальные значения атрибута Tempo. */
+async function activities() {
+  return activityChoices(await claudeAttribute());
 }
 
 /** Норма дня по графику Tempo (секунды) и тип дня; null — графика нет. */
@@ -80,7 +86,8 @@ async function myWorklogsRange(accountId, from, to) {
 }
 
 /**
- * Списать время в Tempo. activity — research | review | development | testing | fill (добивка до нормы, без атрибута).
+ * Списать время в Tempo. activity — research | review | development | testing | attr:<любое другое значение атрибута>
+ * | fill (добивка до нормы, без атрибута).
  * Если за эту дату в задаче уже есть своя запись с тем же видом работы — время дописывается в неё (merged: true).
  */
 async function addWorklog({ issueId, accountId, seconds, date, startTime, description, activity }) {
@@ -95,7 +102,7 @@ async function addWorklog({ issueId, accountId, seconds, date, startTime, descri
     });
   }
   const m = await claudeAttribute();
-  const value = m.values[activity];
+  const value = activityValue(m, activity);
   if (!value) throw new Error(`В атрибуте Tempo «${m.name || m.key}» нет значения для «${activity}»`);
   // своя запись в этой задаче за эту дату с тем же видом работы — дописываем время в неё
   const q = new URLSearchParams({ issueId: String(Number(issueId)), from: date, to: date, limit: '1000' });
@@ -115,4 +122,4 @@ async function addWorklog({ issueId, accountId, seconds, date, startTime, descri
   });
 }
 
-module.exports = { check, reset, claudeAttribute, addWorklog, daySchedule, myWorklogs, scheduleRange, myWorklogsRange };
+module.exports = { check, reset, claudeAttribute, activities, addWorklog, daySchedule, myWorklogs, scheduleRange, myWorklogsRange };

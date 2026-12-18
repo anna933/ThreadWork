@@ -263,6 +263,7 @@ function registerIpc() {
     const sheet = buildTimesheet({ dates: datesBetween(from, to), schedule: sched, worklogs: logs, issues, claudeAttr, fallbackSec, today: localDate(Date.now()) });
     return { from, to, normSource: sched ? 'tempo' : 'settings', ...sheet };
   });
+  handle('time:kinds', () => tempo.activities());
   handle('time:remove', (ids) => { timelog.remove(ids || []); return timelog.list(); });
   handle('time:log', async (items) => {
     const me = await jira.myself();
@@ -282,7 +283,7 @@ function registerIpc() {
           startTime: p ? localTime(p.firstAt) : (it.startTime || '09:00:00'),
           description: it.description, activity: it.activity,
         });
-        timelog.markLogged({ pendingId: it.pendingId || null, pendingMs: Number(it.pendingMs) || 0, key: it.key, date: it.date, activity: it.activity, seconds: minutes * 60, description: it.description || '', tempoId: w?.tempoWorklogId || null, merged: !!w?.merged, manual: !it.pendingId });
+        timelog.markLogged({ pendingId: it.pendingId || null, pendingMs: Number(it.pendingMs) || 0, key: it.key, date: it.date, activity: it.activity, activityLabel: it.activityLabel || '', seconds: minutes * 60, description: it.description || '', tempoId: w?.tempoWorklogId || null, merged: !!w?.merged, manual: !it.pendingId });
         done.push(`${it.key} ${minutes} мин${w?.merged ? ' (дописано к записи за эту дату)' : ''}`);
       } catch (e) { errors.push(`${it.key || '?'}: ${e.message}`); }
     }

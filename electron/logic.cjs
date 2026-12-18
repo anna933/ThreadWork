@@ -1244,12 +1244,36 @@ function matchClaudeAttribute(attrs) {
     }
     const n = Object.keys(values).length;
     if (n && (!best || n > Object.keys(best.values).length)) {
-      best = { key: a.key, name: a.name, values, missing: Object.entries(CLAUDE_ACTIVITIES).filter(([k]) => !values[k]).map(([, t]) => t) };
+      best = { key: a.key, name: a.name, values, missing: Object.entries(CLAUDE_ACTIVITIES).filter(([k]) => !values[k]).map(([, t]) => t), options: entries };
     }
   }
   return best;
 }
 
+
+/**
+ * Все виды работы для ручного списания: сначала «Claude AI …» (research / review / development / testing),
+ * потом остальные значения того же атрибута Tempo — как «attr:<значение>».
+ * m — результат matchClaudeAttribute или null (тогда только виды Claude с их названиями).
+ */
+function activityChoices(m) {
+  const opts = m?.options || [];
+  const claude = Object.entries(CLAUDE_ACTIVITIES)
+    .filter(([k]) => !m || m.values?.[k])
+    .map(([k, t]) => ({ activity: k, label: opts.find((o) => o.value === m?.values?.[k])?.label || t }));
+  const used = new Set(Object.values(m?.values || {}));
+  const other = opts.filter((o) => !used.has(o.value)).map((o) => ({ activity: 'attr:' + o.value, label: o.label }));
+  return [...claude, ...other];
+}
+
+/** Значение атрибута Tempo для вида работы: вид Claude или «attr:<значение>» из списка атрибута; иначе null. */
+function activityValue(m, activity) {
+  const a = String(activity || '');
+  if (CLAUDE_ACTIVITIES[a]) return m?.values?.[a] || null;
+  if (!a.startsWith('attr:')) return null;
+  const v = a.slice(5);
+  return (m?.options || []).some((o) => o.value === v) ? v : null;
+}
 
 /** Значения атрибутов ворклога Tempo: в ответе GET это { values: [{ key, value }] }, в теле POST/PUT — массив. */
 function worklogAttrs(w) {
@@ -1634,7 +1658,7 @@ module.exports = {
   PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
-  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
+  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,

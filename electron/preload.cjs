@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   timeOwners: call('time:owners'),
   timeLog: call('time:log'),
   timeRemove: call('time:remove'),
+  timeKinds: call('time:kinds'),
   timeDay: call('time:day'),
   timeSheet: call('time:sheet'),
   onTime: on('time'),

@@ -2,19 +2,43 @@ import React, { useEffect, useState } from 'react';
 import { api, Chip } from './ui.jsx';
 import { minutesUp, planDayFill, overEstimateMin, periodRange, shiftPeriod, fmtHM } from './timemath.mjs';
 
-const KINDS = [
-  ['research', 'Claude AI Research'],
-  ['review', 'Claude AI Code review'],
-  ['development', 'Claude AI Development'],
-  ['testing', 'Claude AI Testing'],
+// виды работы Claude; остальные значения атрибута Tempo («attr:<значение>») приходят из Tempo — useKinds
+const CLAUDE_KINDS = [
+  { activity: 'research', label: 'Claude AI Research' },
+  { activity: 'review', label: 'Claude AI Code review' },
+  { activity: 'development', label: 'Claude AI Development' },
+  { activity: 'testing', label: 'Claude AI Testing' },
 ];
-const label = (k) => (k === 'fill' ? 'Добивка до нормы' : KINDS.find(([v]) => v === k)?.[1] || k);
+let kindsCache = null;
+const label = (k, saved) => (k === 'fill' ? 'Добивка до нормы'
+  : (kindsCache || CLAUDE_KINDS).find((x) => x.activity === k)?.label || saved || (String(k).startsWith('attr:') ? String(k).slice(5) : k));
+
+/** Все виды работы для ручного списания: Claude AI и остальные значения атрибута Tempo (без Tempo — только Claude). */
+function useKinds() {
+  const [kinds, setKinds] = useState(kindsCache || CLAUDE_KINDS);
+  useEffect(() => {
+    api.timeKinds?.().then((l) => { if (l?.length) { kindsCache = l; setKinds(l); } }).catch(() => {});
+  }, []);
+  return kinds;
+}
+
+function KindSelect({ value, onChange }) {
+  const kinds = useKinds();
+  const claude = kinds.filter((k) => !k.activity.startsWith('attr:'));
+  const other = kinds.filter((k) => k.activity.startsWith('attr:'));
+  const opt = (k) => <option key={k.activity} value={k.activity}>{k.label}</option>;
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      {other.length ? <><optgroup label="Claude AI">{claude.map(opt)}</optgroup><optgroup label="Другие виды работы">{other.map(opt)}</optgroup></> : claude.map(opt)}
+    </select>
+  );
+}
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60 ? `${m % 60} мин` : ''}`.trim() : `${m} мин`);
 
 /**
  * Время Claude в карточке задачи: несписанное по этой задаче (по видам работы) и ручная запись.
- * Всё уходит в Tempo с типом «Claude AI …» — не в обычный ворклог Jira.
+ * Всё уходит в Tempo с видом работы «Claude AI …» (вручную — любой вид из атрибута Tempo), не в обычный ворклог Jira.
  * agentSeconds — общее время агента по задаче (подсказка для ручной записи, если учёта по видам ещё не было).
  */
 /** Задачи, по которым агент сейчас работает: их время ещё допишется — не списываем по умолчанию. */
@@ -97,14 +121,12 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
 
       {open && (
         <div className="manualrow" style={{ marginTop: 8 }}>
-          <select value={manual.activity} onChange={(e) => setManual({ ...manual, activity: e.target.value })}>
-            {KINDS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-          </select>
+          <KindSelect value={manual.activity} onChange={(activity) => setManual({ ...manual, activity })} />
           <input type="number" min="1" placeholder="мин" style={{ width: 70 }} value={manual.minutes} onChange={(e) => setManual({ ...manual, minutes: e.target.value })} />
           <input type="date" value={manual.date} onChange={(e) => setManual({ ...manual, date: e.target.value })} />
           <input placeholder="комментарий" style={{ flex: 1, minWidth: 120 }} value={manual.description} onChange={(e) => setManual({ ...manual, description: e.target.value })} />
           <button className="small" disabled={busy || !(Number(manual.minutes) >= 1)} onClick={async () => {
-            const r = await send([{ ...manual, key: issueKey, minutes: Number(manual.minutes), description: manual.description || `${label(manual.activity)} (ThreadWork)` }]);
+            const r = await send([{ ...manual, activityLabel: label(manual.activity), key: issueKey, minutes: Number(manual.minutes), description: manual.description || `${label(manual.activity)} (ThreadWork)` }]);
             if (r?.done.length) setManual((m) => ({ ...m, minutes: '', description: '' }));
           }}>Сохранить вручную</button>
         </div>
@@ -457,7 +479,7 @@ export default function Time({ go }) {
   }
 
   async function saveManual() {
-    const r = await send([{ ...manual, key: manual.key.trim().toUpperCase(), minutes: Number(manual.minutes) }]);
+    const r = await send([{ ...manual, activityLabel: label(manual.activity), key: manual.key.trim().toUpperCase(), minutes: Number(manual.minutes) }]);
     if (r?.done.length) setManual((m) => ({ ...m, minutes: '', description: '' }));
   }
 
@@ -535,9 +557,7 @@ export default function Time({ go }) {
         <h4 style={{ marginTop: 28 }}>Добавить вручную</h4>
         <div className="manualrow">
           <span><input placeholder="NHQ-1234" style={{ width: 110 }} value={manual.key} onChange={(e) => setManual({ ...manual, key: e.target.value })} /><OwnerTag o={owners[manualKey]} /></span>
-          <select value={manual.activity} onChange={(e) => setManual({ ...manual, activity: e.target.value })}>
-            {KINDS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-          </select>
+          <KindSelect value={manual.activity} onChange={(activity) => setManual({ ...manual, activity })} />
           <input type="number" min="1" placeholder="мин" style={{ width: 80 }} value={manual.minutes} onChange={(e) => setManual({ ...manual, minutes: e.target.value })} />
           <input type="date" value={manual.date} onChange={(e) => setManual({ ...manual, date: e.target.value })} />
           <input placeholder="комментарий" style={{ flex: 1, minWidth: 160 }} value={manual.description} onChange={(e) => setManual({ ...manual, description: e.target.value })} />
@@ -553,7 +573,7 @@ export default function Time({ go }) {
                   <tr key={i}>
                     <td><Chip tone="acc" onClick={() => go('board', { key: l.key })}>{l.key}</Chip><OwnerTag o={owners[l.key]} /></td>
                     <td className="small">{l.date}</td>
-                    <td className="small">{label(l.activity)}</td>
+                    <td className="small">{label(l.activity, l.activityLabel)}</td>
                     <td className="small">{fmtMin(Math.round(l.seconds / 60))}</td>
                     <td className="small muted">{l.manual ? 'вручную' : 'по факту'}{l.description ? ` · ${l.description}` : ''}</td>
                   </tr>

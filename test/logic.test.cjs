@@ -545,6 +545,21 @@ test('matchClaudeAttribute: значения Claude AI в атрибуте Tempo
   assert.deepEqual(m.values, { research: 'ClaudeAIResearch', review: 'ClaudeAICodereview', development: 'ClaudeAIDevelopment' });
   assert.deepEqual(m.missing, ['Claude AI Testing']); // «Testing» без Claude AI не подходит
   assert.equal(L.matchClaudeAttribute([{ key: 'x', type: 'STATIC_LIST', values: ['Research'] }]), null);
+
+  // ручное списание: виды Claude, потом остальные значения того же атрибута
+  assert.deepEqual(L.activityChoices(m), [
+    { activity: 'research', label: 'Claude AI Research' },
+    { activity: 'review', label: 'Claude AI Code review' },
+    { activity: 'development', label: 'Claude AI Development' },
+    { activity: 'attr:Research', label: 'Research' },
+    { activity: 'attr:Testing', label: 'Testing' },
+  ]);
+  assert.equal(L.activityChoices(null).length, 4);
+  assert.equal(L.activityValue(m, 'development'), 'ClaudeAIDevelopment');
+  assert.equal(L.activityValue(m, 'testing'), null); // в Tempo нет
+  assert.equal(L.activityValue(m, 'attr:Testing'), 'Testing');
+  assert.equal(L.activityValue(m, 'attr:Meeting'), null); // нет в атрибуте
+  assert.equal(L.activityValue(m, 'fill'), null);
 });
 
 test('findMergeableWorklog / mergedWorklogBody: дописать время в свою запись за дату с тем же видом работы', () => {
