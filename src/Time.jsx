@@ -175,6 +175,8 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [edits, setEdits] = useState({}); // key → { on, minutes }
+  // вид работы добивки: значение атрибута Tempo кроме «Claude AI …» (общий выбор с «Залогировать» в карточке); пусто — запись без вида
+  const [fillKind, setFillKind] = useState(() => localStorage.getItem('myWorkKind') || '');
 
   const dayRows = pending.filter((p) => p.date === date);
   const rowsMin = {};
@@ -198,7 +200,7 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
   async function logDay() {
     const items = [
       ...claudeChosen.map((p) => { const v = row(p); return { pendingId: p.id, pendingMs: p.ms, key: p.key, date: p.date, activity: p.activity, minutes: Number(v.minutes), description: v.description }; }),
-      ...fills.map((f) => ({ key: f.key, date, activity: 'fill', minutes: Number(fillRow(f).minutes), description: f.service ? 'Служебное время (ThreadWork)' : 'Работа по задаче (ThreadWork)' })),
+      ...fills.map((f) => ({ key: f.key, date, activity: fillKind || 'fill', activityLabel: fillKind ? kindLabel(fillKind) : '', minutes: Number(fillRow(f).minutes), description: f.service ? 'Служебное время (ThreadWork)' : 'Работа по задаче (ThreadWork)' })),
     ];
     const r = await send(items);
     if (r) await load();
@@ -212,7 +214,7 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
           {dates.map((d) => <option key={d} value={d}>{d}{d === today() ? ' (сегодня)' : ''}</option>)}
         </select>
         <button className="small" disabled={loading} onClick={load}>{loading ? 'Считаю…' : info ? 'Пересчитать' : 'Рассчитать'}</button>
-        <span className="xs muted">недостающее до нормы — обычными записями (без «Claude AI …») на мои задачи этого дня, не больше оставшейся оценки</span>
+        <span className="xs muted">недостающее до нормы — записями выбранного вида работы (не «Claude AI …») на мои задачи этого дня, не больше оставшейся оценки</span>
       </div>
       {err && <div className="err">{err}</div>}
       {plan && (
@@ -251,9 +253,12 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
           {plan.short > 0 && <div className="small warn" style={{ marginTop: 6 }}>Не хватает ещё {fmtMin(plan.short)} — у задач дня кончилась оценка. Укажи служебную задачу в Настройках → Tempo, чтобы относить остаток туда, или оставь день неполным.</div>}
           {plan.skipped.length > 0 && <div className="xs muted" style={{ marginTop: 4 }}>Не добиваются: {plan.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}</div>}
           {(claudeChosen.length > 0 || fills.length > 0) && (
-            <button className="primary" style={{ marginTop: 10 }} disabled={busy || loading} onClick={logDay}>
-              {busy ? 'Списываю…' : `Списать день в Tempo: Claude ${fmtMin(claudeMin)} + добивка ${fmtMin(fillMin)}`}
-            </button>
+            <div className="manualrow small" style={{ marginTop: 10 }}>
+              {plan.fill.length > 0 && <><span>Вид работы добивки:</span><MyKindSelect value={fillKind} onChange={setFillKind} /></>}
+              <button className="primary" disabled={busy || loading} onClick={logDay}>
+                {busy ? 'Списываю…' : `Списать день в Tempo: Claude ${fmtMin(claudeMin)} + добивка ${fmtMin(fillMin)}`}
+              </button>
+            </div>
           )}
         </>
       )}
