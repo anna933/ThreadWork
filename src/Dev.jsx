@@ -6,7 +6,7 @@ import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
 import { runMrs, pushWaits, submoduleUpdateCmd } from './mrlinks.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
-import { runJobLabel } from './runlabel.mjs';
+import { runJobLabel, otherStages } from './runlabel.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
 import { buildChat, groupSummary, toolCategory, toolLabel, liveStatus, TOOL_ICON } from './chatview.mjs';
 
@@ -233,7 +233,7 @@ export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
                   : pendingFindings(r).length ? <Chip tone="bad">❓ замечания: решить</Chip>
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
                   : pendingPlan(r) ? <Chip tone="ok">📝 план: в Jira?</Chip>
-                  : r.planAsk?.state === 'published' && r.status === 'done' ? <Chip tone="ok">📝 план в Jira</Chip>
+                  : r.planAsk?.state === 'published' && r.status === 'done' ? <Chip tone="ok">{['📝 план в Jira', ...otherStages(r, 'план')].join(' / ')}</Chip>
                   : pushWaits(r).some((w) => w.unpushed || w.uncommitted) ? <Chip tone="warn">⬆ ждёт пуша</Chip>
                   : <Chip tone={tone}>{text}</Chip>}
               </div>

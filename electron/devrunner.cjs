@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { isAuthError, mrLinksOf, mergeTaskRuns, runJobLabel, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi } = require('./logic.cjs');
+const { isAuthError, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi } = require('./logic.cjs');
 const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
@@ -156,6 +156,7 @@ class DevRunner extends EventEmitter {
       if (r.heldSession) { Object.assign(r, r.heldSession); r.heldSession = null; }
       r.queue = []; // очередь заданий после перезапуска не продолжаем
       if (r.task && r.planOpen === undefined) r.planOpen = r.kind === 'plan';
+      if (r.task && !r.stages) r.stages = taskStages(r, r.log); // этапы чата для метки в списке
       // процесса, который ждал ответа, после перезапуска уже нет
       for (const a of r.permissionAsks || []) if (a.state === 'ask') a.state = 'expired';
       r.pending = null;
@@ -251,6 +252,7 @@ class DevRunner extends EventEmitter {
     if (job.kind === 'plan') r.planOpen = true;
     else if (['task', 'conflict', 'threads', 'reviewfix'].includes(job.kind)) r.planOpen = false;
     r.kind = job.kind === 'message' && r.planOpen ? 'plan' : job.kind;
+    if (r.task) r.stages = withStage(r.stages, stageOfJob(r.kind));
     r.mrLinks = mrLinksOf(job, r.mrLinks); // для кнопки «Открыть MR» в шапке запуска
     r.status = 'queued';
     r.error = null;
@@ -719,6 +721,7 @@ class DevRunner extends EventEmitter {
     if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${key} агент сейчас работает — дождись окончания или останови`);
     const prev = r.sessionId;
     r.imported = { sessionId, file, at: Date.now(), branch: meta.gitBranch };
+    if (r.task) r.stages = withStage(r.stages, 'разработка');
     r.sessionId = sessionId;
     r.cwd = meta.cwd;
     r.status = 'done';

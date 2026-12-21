@@ -1207,6 +1207,36 @@ function transitionMissing(form, values = {}) {
 }
 
 /** Ревью задачи коллеги — отдельный чат `review:KEY`; всё по своей задаче идёт в один чат задачи. */
+/** Этап чата задачи по виду задания: план / разработка (линии, конфликт, замечания, сообщения) / ревью (саморевью). */
+const TASK_STAGES = ['план', 'разработка', 'ревью'];
+function stageOfJob(kind) {
+  if (kind === 'plan') return 'план';
+  if (kind === 'review' || kind === 'publish') return 'ревью';
+  if (['task', 'conflict', 'threads', 'reviewfix', 'imported'].includes(kind)) return 'разработка';
+  return null;
+}
+/** Добавить этап в список этапов чата (порядок: план, разработка, ревью). */
+function withStage(stages, stage) {
+  const set = new Set([...(stages || []), ...(stage ? [stage] : [])]);
+  return TASK_STAGES.filter((x) => set.has(x));
+}
+/**
+ * Этапы, которые уже прошёл чат задачи, — для чатов без r.stages (сведённых из старых запусков 0.1.56):
+ * по плану, линиям/репозиториям/подключённой сессии, сессиям саморевью и разделителям сведённого лога.
+ */
+function taskStages(r, log) {
+  let st = r.stages || [];
+  if (r.planAsk || r.kind === 'plan' || r.jobKind === 'plan') st = withStage(st, 'план');
+  if (r.lines?.length || r.repos?.length || r.imported) st = withStage(st, 'разработка');
+  if (r.reviewSessions?.length || ['review', 'publish'].includes(r.jobKind)) st = withStage(st, 'ревью');
+  for (const e of log || []) {
+    const m = e.kind === 'info' && /^— раньше отдельный чат: (.+) —$/.exec(e.text || '');
+    if (!m) continue;
+    st = withStage(st, m[1] === 'план' ? 'план' : m[1] === 'саморевью' ? 'ревью' : 'разработка');
+  }
+  return st;
+}
+
 function isColleagueReview(r) {
   return r?.line === 'review' && !r.self;
 }
@@ -1929,6 +1959,7 @@ function describePermission(toolName, input = {}) {
 
 module.exports = {
   createKeyCache,
+  TASK_STAGES, stageOfJob, withStage, taskStages,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
   PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,

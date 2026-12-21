@@ -20,6 +20,9 @@ export function runJobLabel(r) {
   return r.line || (r.imported ? 'Claude Code' : 'задача');
 }
 
+/** Остальные этапы чата задачи кроме главного — для метки: «📝 план в Jira / разработка / ревью». */
+export const otherStages = (r, main) => (r?.stages || []).filter((x) => x !== main);
+
 /** Идёт ли сейчас в чате задачи план (составляется, ждёт ответа) — для кнопок плана. */
 export const planActive = (r) => !!r && (r.kind === 'plan') && ACTIVE.includes(r.status);
 export const isActive = (r) => !!r && ACTIVE.includes(r.status);

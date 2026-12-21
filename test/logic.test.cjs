@@ -1610,3 +1610,17 @@ test('transitionFormFields: экран перехода в Code Review Level 1 (
   assert.deepEqual(L.transitionMissing(form, {}), []);
   assert.deepEqual(L.transitionMissing(form, { resolution: '' }), ['Решение']);
 });
+
+test('этапы чата задачи: план / разработка / ревью', () => {
+  assert.equal(L.stageOfJob('plan'), 'план');
+  assert.equal(L.stageOfJob('conflict'), 'разработка');
+  assert.equal(L.stageOfJob('publish'), 'ревью');
+  assert.equal(L.stageOfJob('message'), null);
+  assert.deepEqual(L.withStage(['ревью'], 'план'), ['план', 'ревью']);
+  assert.deepEqual(L.withStage(['план'], null), ['план']);
+  // сведённый из старых запусков чат: план опубликован, был отдельный чат hq и саморевью
+  const log = [{ kind: 'info', text: '— раньше отдельный чат: разработка (hq) —' }, { kind: 'info', text: '— раньше отдельный чат: саморевью —' }];
+  assert.deepEqual(L.taskStages({ planAsk: { state: 'published' } }, log), ['план', 'разработка', 'ревью']);
+  assert.deepEqual(L.taskStages({ planAsk: { state: 'published' } }, []), ['план']);
+  assert.deepEqual(L.taskStages({ lines: ['dev'], reviewSessions: [{ ref: 'a!1' }] }, []), ['разработка', 'ревью']);
+});
