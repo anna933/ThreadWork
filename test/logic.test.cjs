@@ -1651,3 +1651,12 @@ test('переключалка ревьюеров: кандидаты с дос�
   assert.deepEqual(L.reviewerFieldsPayload(f, { l2: 'b' }), { customfield_10558: { accountId: 'b' } });
   assert.deepEqual(L.reviewerFieldsPayload([], { l1: 'a' }), {});
 });
+
+test('needsMrSearch: «К выполнению» не ищем, но статусы после разработки с той же категорией ищем', () => {
+  assert.equal(L.needsMrSearch('To Do', 'new'), false);
+  assert.equal(L.needsMrSearch('Open', 'new'), false);
+  assert.equal(L.needsMrSearch('Ready for Testing Dev', 'new'), true);
+  assert.equal(L.needsMrSearch('Released', 'new'), true);
+  assert.equal(L.needsMrSearch('In Progress', 'indeterminate'), true);
+  assert.equal(L.needsMrSearch('Done', 'done'), true);
+});

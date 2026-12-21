@@ -73,8 +73,8 @@ async function loadBoard(agentSecondsByKey = {}) {
   const keys = new Set(jb.issues.map((i) => i.key));
   // MR, влитые до начала спринта (NHQ-7001: hq!958 влит 11.12, спринт начался позже), в общий запрос не попадают —
   // для задач без MR ищем их по ключу (с кэшем, чтобы не спрашивать GitLab каждый опрос)
-  // Задачи «К выполнению» (статус new) MR ещё не имеют — их не ищем: поиск GitLab ограничен по частоте
-  const missing = jb.issues.filter((i) => !byKey[i.key] && i.fields.status?.statusCategory?.key !== 'new').map((i) => i.key);
+  // Задачи «К выполнению» MR ещё не имеют — их не ищем (поиск GitLab ограничен по частоте), кроме статусов после разработки
+  const missing = jb.issues.filter((i) => !byKey[i.key] && L.needsMrSearch(i.fields.status?.name, i.fields.status?.statusCategory?.key)).map((i) => i.key);
   const found = await gitlab.mapLimit(missing, 2, (k) => mrsForKeyCached(k).catch(() => []));
   missing.forEach((k, n) => { if (found[n].length) byKey[k] = found[n]; });
   // Только MR задач текущего спринта

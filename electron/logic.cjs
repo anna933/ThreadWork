@@ -212,6 +212,16 @@ function reviewLevel(statusName) {
 }
 
 /**
+ * Искать ли MR задачи по ключу. Задачи «К выполнению» MR ещё не имеют — их не ищем (поиск GitLab ограничен по частоте).
+ * Но у части статусов после разработки категория в Jira тоже «К выполнению»: «Ready for Testing Dev» у NHQ-7001
+ * (21.12: MR hq!958 влит до спринта и без поиска пропал с карточки). Такие статусы ищем.
+ */
+function needsMrSearch(statusName, statusCategory) {
+  if (statusCategory !== 'new') return true;
+  return /ready|testing|released|review|deploy/i.test(String(statusName || ''));
+}
+
+/**
  * Подсказки о расхождении статуса в Jira и состояния MR.
  * issue: { status, statusCategory, assignedToMe }, mrs: [{ state, author, draft, blockers, approvedOk }]
  */
@@ -2008,7 +2018,7 @@ module.exports = {
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
-  extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
+  extractKeys, mapMrsToIssues, needsMrSearch, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
