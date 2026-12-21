@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { isAuthError, mrLinksOf, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi } = require('./logic.cjs');
+const { isAuthError, mrLinksOf, mergeTaskRuns, runJobLabel, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi } = require('./logic.cjs');
 const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
@@ -131,8 +131,10 @@ async function worktreeOf(repoPath, branch) {
 }
 
 /**
- * Рабочее место агента = задача + линия (hq/dev): папка worktreesDir/KEY-line с подпапкой на каждый репозиторий.
- * Все запуски по этой задаче и линии (разработка, конфликт, замечания, уточнения) идут в одной сессии Claude.
+ * Одна задача = один запуск (id = KEY) = один чат и одна сессия Claude: план, разработка по всем линиям (hq/dev),
+ * конфликты, замечания, сообщения, подключённая сессия Claude Code и саморевью. Папка задачи worktreesDir/KEY,
+ * worktree линии — KEY/<линия>/<репозиторий>. Отдельным чатом остаётся только ревью MR коллег (review:KEY).
+ * Пока агент занят, новые задания по задаче встают в её очередь и идут в той же сессии по порядку.
  */
 class DevRunner extends EventEmitter {
   constructor() {
@@ -142,8 +144,18 @@ class DevRunner extends EventEmitter {
     this.permWaiters = new Map(); // id запроса разрешения → resolve ответа MCP-серверу
     // запросы разрешений от агентов (claude -p не умеет спросить сам) — в чат запуска
     this.brokerReady = startBroker((ask) => this.askPermission(ask)).catch((e) => { console.error('permission broker:', e); return null; });
-    for (const r of store.getState('runs', [])) {
+    // запуски одной задачи (план, линии, саморевью, сессии Claude Code) сводятся в один чат — см. mergeTaskRuns
+    const saved = store.getState('runs', []);
+    const runs = mergeTaskRuns(saved, MAX_LOG);
+    if (runs.length !== saved.length) {
+      try { fs.writeFileSync(path.join(app.getPath('userData'), 'runs.before-merge.json'), JSON.stringify(saved)); } catch { /* копия не критична */ }
+    }
+    for (const r of runs) {
       if (ACTIVE.includes(r.status) || r.status === 'queued') r.status = 'interrupted';
+      // саморевью прервалось на полпути — чат задачи снова продолжает её сессию
+      if (r.heldSession) { Object.assign(r, r.heldSession); r.heldSession = null; }
+      r.queue = []; // очередь заданий после перезапуска не продолжаем
+      if (r.task && r.planOpen === undefined) r.planOpen = r.kind === 'plan';
       // процесса, который ждал ответа, после перезапуска уже нет
       for (const a of r.permissionAsks || []) if (a.state === 'ask') a.state = 'expired';
       r.pending = null;
@@ -158,6 +170,7 @@ class DevRunner extends EventEmitter {
       }
       this.runs.set(r.id, r);
     }
+    if (runs.length !== saved.length) store.setState('runs', this.list());
   }
 
   list() { return [...this.runs.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)); }
@@ -180,8 +193,8 @@ class DevRunner extends EventEmitter {
 
   /** Без полного лога — для списков. */
   summary(r) {
-    const { log, ...rest } = r;
-    return { ...rest, logSize: log.length };
+    const { log, queue, heldSession, ...rest } = r;
+    return { ...rest, queue: (queue || []).map((q) => ({ kind: q.job.kind, note: q.note })), logSize: log.length };
   }
 
   log(r, entry) {
@@ -191,22 +204,53 @@ class DevRunner extends EventEmitter {
     this.touch(r);
   }
 
-  ensureRun(key, line, summary) {
-    const id = `${key}@${line}`;
-    let r = this.runs.get(id);
+  /** Папка с папками задач: worktreesDir из настроек, без него — данные приложения. */
+  tasksRoot() { return store.getSettings().dev.worktreesDir || path.join(app.getPath('userData'), 'tasks'); }
+  /** Своя папка задачи (у подключённой сессии cwd чужой — worktree кладём сюда). */
+  homeOf(r) { return r.home || path.join(this.tasksRoot(), r.key); }
+  lineRoot(r, line) { return path.join(this.homeOf(r), line); }
+  planRoot(r) { return path.join(this.homeOf(r), 'plan'); }
+
+  /** Единственный запуск задачи (id = KEY): один чат и одна сессия Claude на всё, кроме ревью MR коллег. */
+  taskRun(key, summary) {
+    let r = this.runs.get(key);
     if (!r) {
-      const dir = path.join(store.getSettings().dev.worktreesDir, `${key}-${line}`);
-      r = { id, key, line, summary: summary || '', dir, repos: [], log: [], createdAt: Date.now(), status: 'idle', agentMs: 0, costUsd: 0 };
-      this.runs.set(id, r);
+      const home = path.join(this.tasksRoot(), key);
+      r = { id: key, key, task: true, self: true, line: '', lines: [], summary: summary || '', home, dir: home, repos: [], log: [], queue: [], createdAt: Date.now(), status: 'idle', agentMs: 0, costUsd: 0 };
+      this.runs.set(key, r);
     }
     if (summary) r.summary = summary;
+    r.queue ||= [];
+    r.lines ||= [];
+    r.repos ||= [];
     return r;
   }
 
+  /** Линия, в которой сейчас идёт работа задачи (hq/dev), — в список линий запуска. */
+  useLine(r, line) {
+    if (!line) return;
+    r.line = line;
+    r.lines ||= [];
+    if (!r.lines.includes(line)) r.lines.push(line);
+  }
+
+  /** Новое задание запуску; если агент занят — в очередь задачи (сообщение в чат и публикация замечаний не ждут). */
   enqueue(r, job, note) {
-    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${r.key} (${r.line}) агент уже занят — дождитесь окончания или остановите`);
+    if (ACTIVE.includes(r.status) || r.status === 'queued') {
+      if (!r.task || ['message', 'publish'].includes(job.kind)) throw new Error(`По ${r.key} агент уже занят (${runJobLabel(r)}) — дождитесь окончания или остановите`);
+      (r.queue ||= []).push({ job, note });
+      this.log(r, { kind: 'user', text: `${note}\n(в очереди: начну в этом же чате, когда закончится текущая работа)` });
+      return this.summary(r);
+    }
+    return this.startJob(r, job, note);
+  }
+
+  startJob(r, job, note, fromQueue = false) {
     r.pending = job;
-    r.kind = job.kind;
+    // ответы в чате, пока план не перешёл в разработку, — уточнение плана (инструменты чтения, план в Jira)
+    if (job.kind === 'plan') r.planOpen = true;
+    else if (['task', 'conflict', 'threads', 'reviewfix'].includes(job.kind)) r.planOpen = false;
+    r.kind = job.kind === 'message' && r.planOpen ? 'plan' : job.kind;
     r.mrLinks = mrLinksOf(job, r.mrLinks); // для кнопки «Открыть MR» в шапке запуска
     r.status = 'queued';
     r.error = null;
@@ -218,7 +262,7 @@ class DevRunner extends EventEmitter {
     if (job.kind === 'plan') { this.rememberPlanComment(r); r.planAsk = null; }
     r.report = '';
     r.planTexts = []; // все ответы Claude за это задание: план мог быть не в последнем
-    this.log(r, { kind: 'user', text: note });
+    this.log(r, fromQueue ? { kind: 'info', text: `Из очереди: ${note}` } : { kind: 'user', text: note });
     this.pump();
     return this.summary(r);
   }
@@ -229,23 +273,24 @@ class DevRunner extends EventEmitter {
    * opts.plan — план задачи из findPlan (кнопка «В разработку» без него не запускает).
    */
   startTask(key, lines, repoNames, summary, opts = {}) {
-    return lines.map((line) => {
-      const r = this.runFor(key, line, summary);
-      if (opts.model !== undefined) r.model = opts.model || '';
-      const plan = opts.plan?.ok ? { text: opts.plan.text, source: opts.plan.source } : null;
-      return this.enqueue(r, { kind: 'task', repoNames, model: opts.model, answers: opts.answers || '', plan },
-        `Разработка задачи (${line}): ${repoNames.join(', ')}${opts.model ? ` · модель ${opts.model}` : ''}${plan ? ` · по плану ${plan.source === 'jira' ? 'из Jira' : 'из сессии плана'}` : ''}`);
-    });
+    const r = this.taskRun(key, summary);
+    if (opts.model !== undefined) r.model = opts.model || '';
+    const plan = opts.plan?.ok ? { text: opts.plan.text, source: opts.plan.source } : null;
+    // все линии — в одном чате и одной сессии: первая сразу, остальные следом из очереди
+    let res = null;
+    for (const line of lines) {
+      res = this.enqueue(r, { kind: 'task', line, repoNames, model: opts.model, answers: opts.answers || '', plan },
+        `Разработка задачи (${line}): ${repoNames.join(', ')}${opts.model ? ` · модель ${opts.model}` : ''}${plan ? ` · по плану ${plan.source === 'jira' ? 'из Jira' : 'из чата задачи'}` : ''}`);
+    }
+    return res ? [res] : [];
   }
 
   /**
    * План задачи (любой, в том числе без кода): агент читает задачу, вики и код и выводит план; без вопросов
-   * ThreadWork публикует его комментарием в Jira (сам агент в Jira не пишет). Запуск `<KEY>@plan`, без worktree.
+   * ThreadWork публикует его комментарием в Jira (сам агент в Jira не пишет). Идёт в чате задачи (запуск `<KEY>`), код линии — в папке KEY/plan, только чтение.
    */
   startPlan(key, summary, line) {
-    const r = this.ensureRun(key, 'plan', summary);
-    // папка задач не задана — рабочая папка плана в данных приложения
-    if (!store.getSettings().dev.worktreesDir) r.dir = path.join(app.getPath('userData'), 'plans', key);
+    const r = this.taskRun(key, summary);
     const project = projectForIssue(store.getSettings().projects, key);
     const lines = project?.lines?.length ? project.lines : [];
     // план всегда по коду линии (origin/hq или origin/dev), а не по тому, что открыто в клоне
@@ -263,11 +308,11 @@ class DevRunner extends EventEmitter {
   }
 
   /**
-   * План задачи для разработки: из сессии плана `KEY@plan` или из комментария ThreadWork в Jira (что свежее).
+   * План задачи для разработки: из чата задачи `KEY` или из комментария ThreadWork в Jira (что свежее).
    * issue — уже загруженная задача (иначе загружается). → pickTaskPlan + message, если плана нет.
    */
   async findPlan(key, issue) {
-    const run = this.runs.get(`${key}@plan`) || null;
+    const run = this.runs.get(key) || null;
     let jiraPlan = null;
     try {
       const full = issue || await jira.getIssue(key);
@@ -344,8 +389,8 @@ class DevRunner extends EventEmitter {
    * origin/<база линии> в отдельном detached worktree <папка плана>/<репозиторий>; клон и его ветки не трогаются.
    * line — линия hq/dev; без линии (проект без линий) — клон как есть.
    */
-  async planWorkspace(r, project, line) {
-    fs.mkdirSync(r.dir, { recursive: true });
+  async planWorkspace(r, project, line, root) {
+    fs.mkdirSync(root, { recursive: true });
     const repos = [];
     for (const repo of project.repos || []) {
       let repoPath;
@@ -353,7 +398,7 @@ class DevRunner extends EventEmitter {
       if (repos.some((x) => path.resolve(x.repoPath) === path.resolve(repoPath))) continue;
       const base = line ? (repo.bases?.[line] || line) : null;
       if (!base) { repos.push({ name: repo.name, path: repoPath, repoPath }); continue; }
-      const wt = path.join(r.dir, repo.name);
+      const wt = path.join(root, repo.name);
       try {
         this.log(r, { kind: 'info', text: `${repo.name}: git fetch origin ${base}` });
         await git(repoPath, ['fetch', 'origin', base]);
@@ -378,16 +423,12 @@ class DevRunner extends EventEmitter {
    * Запуск задачи для работы по MR (конфликт, замечания): если к задаче подключена сессия Claude Code —
    * продолжаем её (там весь контекст), иначе обычный запуск key@line.
    */
-  runFor(key, line, summary) {
-    const imported = [...this.runs.values()].filter((x) => x.key === key && x.imported && x.sessionId)
-      .sort((a, b) => (b.imported.at || 0) - (a.imported.at || 0))[0];
-    return imported || this.ensureRun(key, line, summary);
-  }
+  runFor(key, summary) { return this.taskRun(key, summary); }
 
   resolveConflict(mr) {
     const { project, repo } = this.repoForMr(mr);
     const line = this.lineFor(repo, mr);
-    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'conflict', mr, repoName: repo.name, repo, project },
+    return this.enqueue(this.runFor(mr.key, mr.summary), { kind: 'conflict', line, mr, repoName: repo.name, repo, project },
       `Разрешить конфликт ${mr.ref} с ${mr.target_branch}`);
   }
 
@@ -395,12 +436,19 @@ class DevRunner extends EventEmitter {
   fixThreads(mr, threads, conflict = false) {
     const { repo } = this.repoForMr(mr);
     const line = this.lineFor(repo, mr);
-    return this.enqueue(this.runFor(mr.key, line, mr.summary), { kind: 'threads', mr, threads, repoName: repo.name, repo, conflict: !!conflict },
+    return this.enqueue(this.runFor(mr.key, mr.summary), { kind: 'threads', line, mr, threads, repoName: repo.name, repo, conflict: !!conflict },
       `Исправить ${threads.length} замечани${threads.length === 1 ? 'е' : 'й'}${conflict ? ` и конфликт с ${mr.target_branch}` : ''} в ${mr.ref}`);
   }
 
   /** Ревью всех MR задачи командой /mr-review с публикацией замечаний. mrs: [{ key, ref, url, projectPath, ... }] */
   startReview(key, summary, mrs, model, self = false, effort = '') {
+    // саморевью — в чате задачи (процессы ревью идут параллельными подсессиями в клонах, их вывод — сюда же)
+    if (self) {
+      const t = this.taskRun(key, summary);
+      t.reviewEffort = effort || '';
+      return this.enqueue(t, { kind: 'review', mrs, model: model || '' },
+        `Саморевью (параллельно): ${mrs.map((m) => m.ref).join(', ')} · модель: ${model || 'по умолчанию Claude Code'} · усилие: ${effort || 'по умолчанию Claude Code'}`);
+    }
     const id = `review:${key}`;
     let r = this.runs.get(id);
     if (!r) {
@@ -518,6 +566,7 @@ class DevRunner extends EventEmitter {
    * поле ввода было мёртвым («Сессии ещё нет»): после «Нет» на апрув сказать Claude, что не так, было некуда.
    */
   pickReviewSession(r, ref) {
+    if (r.task) return false; // чат задачи продолжает только её сессию
     const s = (r.reviewSessions || []).find((x) => x.ref === ref);
     if (!s?.sessionId) return false;
     r.sessionId = s.sessionId;
@@ -613,7 +662,7 @@ class DevRunner extends EventEmitter {
 
   /**
    * Исправить замечания ревьюеров по всем MR задачи и ответить в тредах GitLab.
-   * Идёт в той же сессии Claude, что и разработка (рабочее место KEY@линия): по одной на каждую линию (hq/dev).
+   * Идёт в том же чате и той же сессии Claude, что и вся задача: одно задание на все линии (hq/dev).
    * items: [{ mr: { key, ref, iid, projectId, projectPath, source_branch, target_branch, url }, threads: [...] }]
    */
   fixReview(key, summary, items) {
@@ -625,21 +674,19 @@ class DevRunner extends EventEmitter {
     }
     // MR сабмодуля (fd.fiserv.client) идёт в тот же запуск, что и MR основного репозитория задачи
     const mainLine = found.filter((x) => !x.repo.submoduleOf).map((x) => lineForTarget(x.repo, x.it.mr.target_branch))[0];
+    const list = [];
     for (const { it, repo } of found) {
       const line = repo.submoduleOf ? (mainLine || this.lineFor(repo, it.mr)) : lineForTarget(repo, it.mr.target_branch);
-      if (!byLine.has(line)) byLine.set(line, []);
-      byLine.get(line).push({ ...it, repoName: repo.name, repo });
+      list.push({ ...it, line, repoName: repo.name, repo });
     }
-    if (!byLine.size) throw new Error(skipped.join('\n') || 'Нет замечаний для исправления');
-    return [...byLine.entries()].map(([line, list]) => {
-      const n = list.reduce((s, x) => s + x.threads.length, 0);
-      const r = this.ensureRun(key, line, summary);
-      const cf = list.filter((x) => x.conflict).map((x) => x.mr.ref);
-      const res = this.enqueue(r, { kind: 'reviewfix', items: list },
-        `Исправь замечания ревьюеров (${n})${cf.length ? ` и конфликт (${cf.join(', ')})` : ''} в ${list.map((x) => x.mr.ref).join(', ')} и ответь в тредах GitLab`);
-      if (skipped.length) this.log(r, { kind: 'error', text: `Пропущено: ${skipped.join('; ')}` });
-      return res;
-    });
+    if (!list.length) throw new Error(skipped.join('\n') || 'Нет замечаний для исправления');
+    const n = list.reduce((s, x) => s + x.threads.length, 0);
+    const r = this.taskRun(key, summary);
+    const cf = list.filter((x) => x.conflict).map((x) => x.mr.ref);
+    const res = this.enqueue(r, { kind: 'reviewfix', items: list },
+      `Исправь замечания ревьюеров (${n})${cf.length ? ` и конфликт (${cf.join(', ')})` : ''} в ${list.map((x) => x.mr.ref).join(', ')} и ответь в тредах GitLab`);
+    if (skipped.length) this.log(r, { kind: 'error', text: `Пропущено: ${skipped.join('; ')}` });
+    return [res];
   }
 
   /**
@@ -658,7 +705,7 @@ class DevRunner extends EventEmitter {
 
   /**
    * Подключить сессию Claude Code, начатую вне ThreadWork (терминал, приложение Claude, IDE):
-   * отдельный запуск задачи с этой сессией и её папкой; история — в чат, дальше переписка идёт отсюда.
+   * она становится сессией чата задачи (одной на задачу); её история добавляется в чат, дальше переписка идёт отсюда.
    */
   attachSession(sessionId, key, title) {
     if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key || ''))) throw new Error('Укажи ключ задачи, например NHQ-1234');
@@ -668,21 +715,24 @@ class DevRunner extends EventEmitter {
     const text = fs.readFileSync(file, 'utf8');
     const meta = sessionMeta(text);
     if (!meta.cwd || !isUnder(meta.cwd, ccsessions.workRoots(store.getSettings()))) throw new Error('Сессия не из папки рабочего проекта');
-    const r = this.ensureRun(key, `cc-${sessionId.slice(0, 6)}`, title || meta.title || '');
-    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error('Этот запуск сейчас занят');
+    const r = this.taskRun(key, title || meta.title || '');
+    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${key} агент сейчас работает — дождись окончания или останови`);
+    const prev = r.sessionId;
     r.imported = { sessionId, file, at: Date.now(), branch: meta.gitBranch };
     r.sessionId = sessionId;
     r.cwd = meta.cwd;
-    r.dir = meta.cwd;
     r.status = 'done';
-    r.log = sessionToLog(text, MAX_LOG - 1);
+    // история подключённой сессии — в тот же чат задачи, после прежней переписки
+    if (r.log.length) r.log.push({ t: Date.now(), kind: 'info', text: '— подключённая сессия Claude Code —' });
+    r.log.push(...sessionToLog(text, MAX_LOG - 1));
+    if (r.log.length > MAX_LOG) r.log.splice(0, r.log.length - MAX_LOG);
     // сведения о сессии до подключения: контекст, стоимость, время агента
     const st = sessionStats(text, ccSettings().autoCompactWindow);
-    if (st.context) r.context = { ...st.context, tag: '', at: Date.now() };
-    r.costUsd = st.costUsd;
-    r.agentMs = st.agentMs;
+    r.context = st.context ? { ...st.context, tag: '', at: Date.now() } : null;
+    r.costUsd = (r.costUsd || 0) + st.costUsd;
+    r.agentMs = (r.agentMs || 0) + st.agentMs;
     r.imported.costBefore = st.costUsd;
-    this.log(r, { kind: 'info', text: `Подключена сессия Claude Code ${sessionId} (${meta.cwd}${meta.gitBranch ? `, ветка ${meta.gitBranch}` : ''}). Дальше — пиши здесь; в старом окне её не продолжай.` });
+    this.log(r, { kind: 'info', text: `Подключена сессия Claude Code ${sessionId} (${meta.cwd}${meta.gitBranch ? `, ветка ${meta.gitBranch}` : ''}). Дальше — пиши здесь; в старом окне её не продолжай.${prev && prev !== sessionId ? ` Прежняя сессия задачи (${prev}) больше не продолжается: весь чат задачи идёт в подключённой.` : ''}` });
     store.setState('runs', this.list());
     return this.summary(r);
   }
@@ -698,7 +748,7 @@ class DevRunner extends EventEmitter {
     if (!r.sessionId) throw new Error('Нет сессии для продолжения — запустите разработку заново');
     const list = (files || []).filter((x) => x && x.data);
     if (!list.length) return this.enqueue(r, { kind: 'message', message }, message);
-    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${r.key} (${r.line}) агент уже занят — дождитесь окончания или остановите`);
+    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${r.key} агент уже занят (${runJobLabel(r)}) — дождитесь окончания или остановите`);
     if (list.length > MAX_ATTACH_COUNT) throw new Error(`Не больше ${MAX_ATTACH_COUNT} файлов за раз`);
     const big = list.find((x) => x.data.byteLength > MAX_ATTACH_BYTES);
     if (big) throw new Error(`Файл ${big.name} больше ${MAX_ATTACH_BYTES / 1024 / 1024} МБ`);
@@ -741,9 +791,8 @@ class DevRunner extends EventEmitter {
   /** Линия запуска для MR: по bases репозитория; у сабмодуля без bases — линия уже открытой разработки задачи. */
   lineFor(repo, mr) {
     if (repo.submoduleOf) {
-      const run = [...this.runs.values()].filter((x) => x.key === mr.key && x.kind !== 'review')
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-      if (run) return run.line;
+      const run = this.runs.get(mr.key);
+      if (run?.task && run.line) return run.line;
     }
     return lineForTarget(repo, mr.target_branch);
   }
@@ -753,10 +802,12 @@ class DevRunner extends EventEmitter {
     const queued = [...this.runs.values()].filter((r) => r.status === 'queued').sort((a, b) => a.updatedAt - b.updatedAt);
     for (const r of queued) {
       this.execute(r).catch((e) => {
+        this.releaseSession(r);
         r.status = 'failed';
         r.error = e.message;
         r.finishedAt = Date.now();
         this.log(r, { kind: 'error', text: e.message });
+        this.dropQueue(r, 'failed');
         this.emit('finished', this.summary(r));
         this.pump();
       });
@@ -769,11 +820,13 @@ class DevRunner extends EventEmitter {
     r.pending = null;
     r.status = 'preparing';
     r.startedAt = Date.now();
-    r.jobKind = job.kind; // для учёта времени Claude по видам работы
+    // вид работы (для учёта времени Claude, инструментов и подписи в чате); ответ в чате плана — тоже план
+    r.jobKind = r.kind || job.kind;
+    if (job.line) this.useLine(r, job.line);
     this.touch(r);
     const project = projectForIssue(settings.projects, r.key);
-    // плану проект не обязателен: задачу без кода можно спланировать и без описанных репозиториев
-    if (!project && r.line !== 'plan') throw new Error(`Проект ${r.key.split('-')[0]} не описан в Настройки → Проекты`);
+    // плану и сообщениям проект не обязателен: задачу без кода можно спланировать и без описанных репозиториев
+    if (!project && !['plan', 'message'].includes(job.kind)) throw new Error(`Проект ${r.key.split('-')[0]} не описан в Настройки → Проекты`);
 
     let prompt;
     let resume = !!r.sessionId;
@@ -788,10 +841,11 @@ class DevRunner extends EventEmitter {
           this.log(r, { kind: 'info', text: t.moved ? `Jira: ${r.key} → «${t.to}»` : `Jira: перехода в «В работе» для ${r.key} нет — статус не менялся` });
         } catch (e) { this.log(r, { kind: 'error', text: `Jira: не удалось перевести в «В работе» — ${e.message}` }); }
       }
-      const branch = branchName(project.branchTemplate, r.key, r.line);
+      const line = job.line || r.line;
+      const branch = branchName(project.branchTemplate, r.key, line);
       for (const name of job.repoNames) {
         const repo = project.repos.find((x) => x.name === name);
-        if (repo) await this.ensureRepo(r, repo, { branch, base: repo.bases?.[r.line] || r.line, mode: 'task' });
+        if (repo) await this.ensureRepo(r, repo, { branch, base: repo.bases?.[line] || line, mode: 'task', line });
       }
       // план: с кнопки он уже найден; запуск из анализа Open-задач берёт его, если есть
       let plan = job.plan || null;
@@ -799,20 +853,20 @@ class DevRunner extends EventEmitter {
         const p = await this.findPlan(r.key, issue).catch(() => null);
         if (p?.ok) plan = { text: p.text, source: p.source };
       }
-      if (plan) this.log(r, { kind: 'info', text: `План: ${plan.source === 'jira' ? 'комментарий ThreadWork в Jira' : 'из сессии плана'} — разведку и план Claude заново не составляет` });
+      if (plan) this.log(r, { kind: 'info', text: `План: ${plan.source === 'jira' ? 'комментарий ThreadWork в Jira' : 'из чата задачи'} — разведку и план Claude заново не составляет` });
       const skill = loadSkill();
       if (!skill) this.log(r, { kind: 'error', text: 'Skill threadwork-develop не найден — работаю по краткой инструкции' });
       const wiki = await this.wikiFor(settings);
       r.wikiDir = wiki?.dir || null; // папка вики открыта и продолжениям этой сессии (чат, замечания)
       if (wiki) this.log(r, { kind: 'info', text: `Вики: ${wiki.dir} — правила фреймворка и знания оттуда${wiki.email ? `; след задачи — коммит в main вики${wiki.push ? ' с пушем' : ' без пуша'}` : '; git user.email в вики не задан — только чтение'}` });
       prompt = prompts.taskPrompt({
-        issue, line: r.line, repos: r.repos.filter((x) => job.repoNames.includes(x.name)), dev: settings.dev,
+        issue, line, repos: r.repos.filter((x) => job.repoNames.includes(x.name) && (x.line || line) === line), dev: settings.dev,
         skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r), plan,
       });
-      resume = false; // новая разработка — новая сессия
+      // сессия задачи уже есть (план, другая линия, подключённая сессия) — продолжаем её: весь контекст в одном месте
     } else if (job.kind === 'conflict' || job.kind === 'threads') {
       const repo = job.repo || project.repos.find((x) => x.name === job.repoName);
-      const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr' });
+      const ws = await this.ensureRepo(r, repo, { branch: job.mr.source_branch, base: job.mr.target_branch, mode: 'mr', line: job.line });
       prompt = job.kind === 'conflict'
         ? prompts.conflictPrompt({ key: r.key, mr: job.mr, repo: ws, summary: r.summary })
         : prompts.threadsPrompt({ key: r.key, mr: job.mr, repo: ws, threads: job.threads, conflict: job.conflict, host: settings.gitlab.host, me: await gitlab.me().then((u) => u.username).catch(() => ''), components: await this.componentsFor(r) });
@@ -821,59 +875,71 @@ class DevRunner extends EventEmitter {
       const issue = await jira.getIssue(r.key);
       r.summary = issue.fields.summary;
       r.planLine = job.planLine || null;
-      r.planRepos = await this.planWorkspace(r, project || {}, r.planLine);
+      r.planRepos = await this.planWorkspace(r, project || {}, r.planLine, this.planRoot(r));
       const wiki = await this.wikiFor(settings);
       r.wikiDir = wiki?.dir || null;
       this.log(r, { kind: 'info', text: `План: только чтение${r.planRepos.length ? ` — код ${r.planRepos.map((x) => x.base ? `${x.name} (origin/${x.base}${x.sha ? ` ${x.sha}` : ''})` : x.name).join(', ')}` : ', локальных клонов нет'}${wiki ? `, вики ${wiki.dir}` : ''}. В Jira план опубликует ThreadWork.` });
       prompt = prompts.planPrompt({ issue, repos: r.planRepos, line: r.planLine, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
-      resume = false;
-    } else if (job.kind === 'review') {
-      await this.executeReview(r, job, settings.dev);
-      return;
-    } else if (job.kind === 'publish') {
-      await this.executePublish(r, job, settings.dev);
+    } else if (job.kind === 'review' || job.kind === 'publish') {
+      // саморевью в чате задачи: процессы ревью — свои сессии в клонах; сессию задачи возвращаем после них (finish)
+      if (r.task) r.heldSession = { sessionId: r.sessionId, cwd: r.cwd, context: r.context };
+      if (job.kind === 'review') await this.executeReview(r, job, settings.dev);
+      else await this.executePublish(r, job, settings.dev);
       return;
     } else if (job.kind === 'reviewfix') {
       const ws = [];
       for (const it of job.items) {
         const repo = it.repo || project.repos.find((x) => x.name === it.repoName);
-        const entry = await this.ensureRepo(r, repo, { branch: it.mr.source_branch, base: it.mr.target_branch, mode: 'mr' });
+        if (it.line) this.useLine(r, it.line);
+        const entry = await this.ensureRepo(r, repo, { branch: it.mr.source_branch, base: it.mr.target_branch, mode: 'mr', line: it.line });
         ws.push({ ...it, repo: repo.submoduleOf ? { ...entry, submoduleOf: repo.submoduleOf } : entry });
       }
       // мой логин — чтобы треды моего саморевью агент резолвил сам (ревьюер там я)
       const me = await gitlab.me().then((u) => u.username).catch(() => '');
       prompt = prompts.reviewFixPrompt({ key: r.key, items: ws, host: settings.gitlab.host, me, components: await this.componentsFor(r) });
-      // resume остаётся: та же сессия, что и разработка, если она была
     } else {
       prompt = job.message;
     }
-    // конфликт — новая короткая сессия на своей модели (по умолчанию Sonnet, усилие medium):
-    // продолжение сессии разработки тянуло бы весь её контекст на Opus и стоило в разы дороже
     // вложения из чата лежат вне рабочей папки — открываем агенту доступ к ним
     let spawnOpts = job.addDirs?.length ? { addDirs: job.addDirs } : {};
-    let devSession = null;
-    // план и ответы в его чате — та же сессия; инструменты чтения добавляются к разрешениям пользователя
-    if (r.line === 'plan') {
+    // план и ответы на его вопросы — инструменты чтения добавляются к разрешениям пользователя
+    if (r.jobKind === 'plan') {
       spawnOpts = { ...spawnOpts, allowedTools: PLAN_TOOLS, addDirs: [...(spawnOpts.addDirs || []), ...(r.planRepos || []).map((x) => x.path)] };
     }
     // чат ревью (например, после «Нет» на апрув) — инструменты ревью добавляются к разрешениям пользователя
     if (r.line === 'review') spawnOpts = { ...spawnOpts, allowedTools: REVIEW_TOOLS };
-    if (job.kind === 'conflict') {
+    // конфликт без сессии задачи — короткая сессия на своей модели (по умолчанию Sonnet, усилие medium);
+    // есть сессия задачи — конфликт решается в ней же, чтобы весь контекст задачи был в одном чате
+    if (job.kind === 'conflict' && !resume) {
       const d = settings.dev;
-      spawnOpts = { model: d.conflictModel ?? 'sonnet', effort: d.conflictEffort ?? 'medium' };
-      devSession = r.sessionId;
-      resume = false;
-      this.log(r, { kind: 'info', text: `Конфликт — новая сессия: модель ${spawnOpts.model || 'по умолчанию Claude Code'}, усилие ${spawnOpts.effort || 'по умолчанию'}` });
+      spawnOpts = { ...spawnOpts, model: d.conflictModel ?? 'sonnet', effort: d.conflictEffort ?? 'medium' };
+      this.log(r, { kind: 'info', text: `Конфликт: модель ${spawnOpts.model || 'по умолчанию Claude Code'}, усилие ${spawnOpts.effort || 'по умолчанию'}` });
     }
     const out = await this.spawnClaude(r, prompt, settings.dev, resume, spawnOpts);
     await this.finish(r, statusOf(out), out.errBuf);
-    // после конфликта чат снова продолжает сессию разработки (если агент не ждёт ответа по конфликту)
-    if (devSession && !r.needsAnswer) {
-      r.sessionId = devSession;
-      r.context = null;
-      this.log(r, { kind: 'info', text: 'Дальше чат продолжает сессию разработки' });
-      this.touch(r);
-    }
+  }
+
+  /** После саморевью в чате задачи — снова её сессия, папка и контекст. */
+  releaseSession(r) {
+    if (!r.heldSession) return;
+    Object.assign(r, r.heldSession);
+    r.heldSession = null;
+  }
+
+  /** Работа задачи кончилась ошибкой или остановлена — очередь её заданий снимаем (с записью в чат). */
+  dropQueue(r, status) {
+    if (!r.queue?.length) return;
+    this.log(r, { kind: 'info', text: `Очередь задачи снята (${r.queue.map((q) => q.note.split('\n')[0]).join('; ')}): работа завершилась со статусом ${status}. Запусти нужное заново.` });
+    r.queue = [];
+  }
+
+  /** Следующее задание из очереди задачи; агент ждёт ответа — очередь подождёт его. */
+  nextQueued(r, status) {
+    if (!r.queue?.length) return;
+    if (status !== 'done') { this.dropQueue(r, status); return; }
+    if (r.needsAnswer) return;
+    const next = r.queue.shift();
+    this.startJob(r, next.job, next.note, true);
   }
 
   async executeReview(r, job, dev) {
@@ -929,7 +995,7 @@ class DevRunner extends EventEmitter {
           out = await this.spawnClaude(r, assets.prompt, dev, false, {
             // своя модель ревью; пусто — модель по умолчанию из настроек Claude Code (не общее поле «Модель» разработки)
             cwd: target.cwd, appendSystemPrompt: assets.askMode ? REVIEW_ASK_SYSTEM_PROMPT : r.self ? REVIEW_SELF_SYSTEM_PROMPT : REVIEW_SYSTEM_PROMPT,
-            allowedTools: REVIEW_TOOLS, model: job.model || '', effort: r.effort || '',
+            allowedTools: REVIEW_TOOLS, model: job.model || '', effort: (r.task ? r.reviewEffort : r.effort) || '',
             addDirs: [assets.dir, ...(assets.worktree ? [path.dirname(assets.worktree)] : [])], tag: mr.ref, track, timeSink,
           });
           // раунд 3+: агент вернул новые замечания, не публикуя их → мне на решение
@@ -993,7 +1059,7 @@ class DevRunner extends EventEmitter {
     if (r.stopRequested) stopped = true;
     // у параллельных ревью сессий несколько: чат продолжает сессию одного MR — сначала того, где апрув не предложен
     // или ждёт решения; другой MR выбирается кнопкой над полем ввода (временный клон пересоздадим при продолжении)
-    if (prepared.length > 1) {
+    if (prepared.length > 1 && !r.task) {
       const first = r.approvalAsks.find((a) => a.state === 'blocked') || r.approvalAsks.find((a) => a.state === 'ask');
       const pick = [first?.ref, ...r.reviewSessions.map((x) => x.ref)].find((ref) => ref && r.reviewSessions.some((x) => x.ref === ref));
       if (!pick || !this.pickReviewSession(r, pick)) { r.sessionId = null; r.cwd = null; }
@@ -1010,7 +1076,7 @@ class DevRunner extends EventEmitter {
       : 'Решение человека: новые замечания НЕ публикуй ни одного. Выполни шаг 12: Summary (новых замечаний к публикации нет), перезапуск merge gate; worktree ревью НЕ удаляй. Коротко отчитайся по-русски.';
     r.sessionId = ask.sessionId;
     const out = await this.spawnClaude(r, message, dev, true, {
-      cwd: ask.cwd, allowedTools: REVIEW_TOOLS, model: ask.model || '', effort: r.effort || '', tag: ask.ref,
+      cwd: ask.cwd, allowedTools: REVIEW_TOOLS, model: ask.model || '', effort: (r.task ? r.reviewEffort : r.effort) || '', tag: ask.ref,
       addDirs: ask.worktree ? [path.dirname(ask.worktree)] : [],
       appendSystemPrompt: 'This is a non-interactive run started from the ThreadWork desktop app; nobody will answer questions. Follow the human decision in the message exactly. Never switch the branch of the main working tree.',
     });
@@ -1037,8 +1103,10 @@ class DevRunner extends EventEmitter {
     r.finishedAt = Date.now();
     r.status = status;
     r.stopRequested = false;
+    this.releaseSession(r);
+    const reviewJob = r.line === 'review' || ['review', 'publish'].includes(r.jobKind);
     // вопросы агента к человеку («QUESTION: …» в итоговом отчёте) → ждём ответа, уведомление и значок
-    r.questions = status === 'done' && r.line !== 'review' ? parseQuestions(r.report) : [];
+    r.questions = status === 'done' && !reviewJob ? parseQuestions(r.report) : [];
     r.needsAnswer = r.questions.length > 0;
     if (status === 'failed' && errBuf?.trim()) {
       r.error = errBuf.trim().slice(-800);
@@ -1047,14 +1115,15 @@ class DevRunner extends EventEmitter {
     // истёк вход Claude Code: в чате — кнопка «Войти в Claude» вместо непонятной ошибки 401
     r.authError = status === 'failed' && isAuthError([r.report, errBuf, ...(r.reviewResults || []).map((x) => x.text)].join('\n'));
     if (r.authError) this.log(r, { kind: 'error', text: 'Claude Code: истёк вход. Нажми «Войти в Claude», войди в браузере и повтори запуск.' });
-    if (status === 'done' && r.line === 'plan') await this.handlePlan(r);
+    if (status === 'done' && r.jobKind === 'plan') await this.handlePlan(r);
     await this.collectGitInfo(r).catch(() => {});
     // MR создан или поправлен (ветка запушена) → у задачи в Jira обязательно должны быть компоненты
-    if (status === 'done' && r.line !== 'review' && r.repos.some((x) => x.git?.commits > 0 && x.git.unpushed === 0)) {
+    if (status === 'done' && !reviewJob && r.repos.some((x) => x.git?.commits > 0 && x.git.unpushed === 0)) {
       await this.ensureComponents(r);
     }
     this.log(r, { kind: 'info', text: `Завершено: ${r.status}` });
     this.emit('finished', this.summary(r));
+    this.nextQueued(r, status);
     this.pump();
   }
 
@@ -1104,27 +1173,30 @@ class DevRunner extends EventEmitter {
     } catch { /* не критично: worktree просто будет виден как неотслеживаемая папка */ }
   }
 
-  async ensureRepo(r, repo, { branch, base, mode }) {
-    // у подключённой сессии r.dir — её папка (чужой worktree): свои worktree кладём в обычную папку ThreadWork
-    const root = r.imported ? path.join(store.getSettings().dev.worktreesDir, `${r.key}-${r.line}`) : r.dir;
-    const known = r.repos.find((x) => x.name === repo.name);
-    if (known && known.branch === branch && fs.existsSync(path.join(known.worktree, '.git'))) {
+  async ensureRepo(r, repo, { branch, base, mode, line: lineIn }) {
+    // worktree линии — в своей папке задачи KEY/<линия> (у подключённой сессии cwd чужой, туда не кладём)
+    const line = lineIn || r.line;
+    const root = this.lineRoot(r, line);
+    const known = r.repos.find((x) => x.name === repo.name && x.branch === branch);
+    if (known && fs.existsSync(path.join(known.worktree, '.git'))) {
       known.base = base || known.base;
+      known.line ||= line;
       return known;
     }
+    // в одной линии у репозитория одна запись; другая линия — своя запись и свой worktree
+    const keep = (x) => !(x.name === repo.name && (x.line || line) === line);
     const repoPath = await this.resolveRepoPath(repo);
     // где worktree: подпапка папки задачи или внутри клона (Настройки → «worktree разработки внутри клона»)
     const wt = path.normalize(devWorktreePath({
-      inClone: !!store.getSettings().dev.worktreesInClone, root, repoPath, repoName: repo.name, key: r.key, line: r.line,
+      inClone: !!store.getSettings().dev.worktreesInClone, root, repoPath, repoName: repo.name, key: r.key, line,
     }));
     // ветка уже открыта в другом worktree этого репозитория (Claude Code, прошлый запуск) — работаем там, а не падаем
     const existing = await worktreeOf(repoPath, branch);
     if (existing && path.resolve(existing) !== path.resolve(wt)) {
-      const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: existing, branch, base, testCommand: repo.testCommand, shared: true };
-      r.repos = r.repos.filter((x) => x.name !== repo.name).concat(entry);
+      const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: existing, branch, base, line, testCommand: repo.testCommand, shared: true };
+      r.repos = r.repos.filter(keep).concat(entry);
       this.log(r, { kind: 'info', text: `${repo.name}: ветка ${branch} уже открыта в ${existing} — работаю там (этот worktree ThreadWork не удаляет)` });
       await git(existing, ['fetch', 'origin', base]).catch(() => {});
-      if (!r.imported) fs.mkdirSync(root, { recursive: true }); // рабочая папка запуска (cwd Claude) должна существовать
       return entry;
     }
     fs.mkdirSync(root, { recursive: true });
@@ -1154,8 +1226,8 @@ class DevRunner extends EventEmitter {
       }
       throw e;
     }
-    const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: wt, branch, base, testCommand: repo.testCommand };
-    r.repos = r.repos.filter((x) => x.name !== repo.name).concat(entry);
+    const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: wt, branch, base, line, testCommand: repo.testCommand };
+    r.repos = r.repos.filter(keep).concat(entry);
     this.log(r, { kind: 'info', text: `${repo.name}: worktree ${wt} на ветке ${branch} (база origin/${base})` });
     return entry;
   }
@@ -1179,19 +1251,24 @@ class DevRunner extends EventEmitter {
     const sys = [opts.appendSystemPrompt, NEUTRAL_NOTE].filter(Boolean).join(' ');
     if (sys) args.push('--append-system-prompt', sys);
     const cwd = opts.cwd || r.cwd || r.dir;
-    // worktree вне рабочей папки (внутри клона или ветка уже была открыта в другом месте) — открываем агенту доступ
-    const outside = (r.repos || []).map((x) => x.worktree).filter((w) => w && !isUnder(w, [cwd]));
+    // ревью и публикация замечаний (свои процессы в клонах) — не работа по коду задачи
+    const isReview = r.line === 'review' || ['review', 'publish'].includes(r.jobKind);
+    // worktree вне рабочей папки (другая линия, внутри клона, ветка открыта в другом месте) — открываем агенту доступ
+    const outside = opts.tag ? [] : (r.repos || []).map((x) => x.worktree).filter((w) => w && !isUnder(w, [cwd]));
     // папки этого запуска — в их .claude/tasks агент правит файл задачи без вопроса (isTaskFileEdit)
     r.permRoots = [...new Set([...(r.permRoots || []), cwd, ...(r.repos || []).map((x) => x.worktree)].filter(Boolean))].slice(-20);
     // вики (hq-llm-wiki) — всем сессиям разработки этой задачи; ревью её не получает (у него свои addDirs и cwd)
-    const wiki = r.line !== 'review' && r.wikiDir && fs.existsSync(r.wikiDir) ? [r.wikiDir] : [];
+    const wiki = !isReview && r.wikiDir && fs.existsSync(r.wikiDir) ? [r.wikiDir] : [];
     for (const d of new Set([...(opts.addDirs || []), ...outside, ...wiki])) args.push('--add-dir', d);
     if (resume && r.sessionId) args.push('--resume', r.sessionId);
     // сессии Claude ищутся по пути папки: если временный клон ревью уже удалён, пустая папка с тем же путём позволит продолжить
-    if (resume && r.sessionId && cwd && !fs.existsSync(cwd)) { try { fs.mkdirSync(cwd, { recursive: true }); } catch { /* ignore */ } }
+    // и папка задачи для её первой сессии должна существовать
+    if (cwd && !fs.existsSync(cwd) && (!opts.tag || (resume && r.sessionId))) { try { fs.mkdirSync(cwd, { recursive: true }); } catch { /* ignore */ } }
     if (!resume && !opts.tag) r.context = null; // новая сессия — контекст с нуля
     if (!opts.tag || !r.agents) r.agents = { running: {}, finished: 0 };
-    r.cwd = cwd; // для продолжения сессии и терминала: сессии Claude привязаны к папке
+    // для продолжения сессии и терминала: сессии Claude привязаны к папке (у чата задачи — только её сессия)
+    const ownSession = !opts.tag || !r.task;
+    if (ownSession) r.cwd = cwd;
     return Promise.resolve(this.brokerReady).then((broker) => new Promise((resolve) => {
       // неразрешённые правилами действия Claude не отклоняет молча, а спрашивает человека в чате запуска
       const permFile = broker && mode !== 'bypassPermissions' ? this.permConfigFile(r, broker, opts.tag || '') : '';
@@ -1210,10 +1287,9 @@ class DevRunner extends EventEmitter {
       const started = Date.now();
       // честный учёт времени Claude: ревью → Code review; разработка → Development,
       // команды с тестами → Testing, новая задача до первой правки файла → Research
-      const isReview = r.line === 'review' || ['review', 'publish'].includes(r.jobKind);
       // план задачи — целиком исследование (Research)
-      const clock = createActivityClock(isReview ? 'review' : r.line === 'plan' ? 'research' : 'development',
-        { researchFirst: !isReview && r.jobKind === 'task', splitTesting: !isReview && r.line !== 'plan' }, started);
+      const clock = createActivityClock(isReview ? 'review' : r.jobKind === 'plan' ? 'research' : 'development',
+        { researchFirst: !isReview && r.jobKind === 'task', splitTesting: !isReview && r.jobKind !== 'plan' }, started);
       this.touch(r);
 
       let buf = '';
@@ -1238,14 +1314,14 @@ class DevRunner extends EventEmitter {
             if (ag.finished !== (r.agents?.finished || 0) || Object.keys(ag.running).length !== Object.keys(r.agents?.running || {}).length || ev.parent_tool_use_id) { r.agents = ag; this.touch(r); } else r.agents = ag;
           } catch { /* не JSON */ }
           for (const e of parseStreamLine(line)) {
-            if (e.kind === 'init') { r.sessionId = e.sessionId; if (opts.track) opts.track.sessionId = e.sessionId; }
+            if (e.kind === 'init') { if (ownSession) r.sessionId = e.sessionId; if (opts.track) opts.track.sessionId = e.sessionId; }
             if (e.kind === 'result' && e.sessionId && opts.track) opts.track.sessionId = e.sessionId;
             if (e.kind === 'result') {
               result = e;
               r.costUsd = (r.costUsd || 0) + (e.costUsd || 0);
-              if (e.sessionId) r.sessionId = e.sessionId;
+              if (e.sessionId && ownSession) r.sessionId = e.sessionId;
               r.report = e.text;
-              if (r.line === 'plan') (r.planTexts ||= []).push(e.text);
+              if (r.jobKind === 'plan') (r.planTexts ||= []).push(e.text);
             }
             this.log(r, tag ? { ...e, text: tag + e.text, ...(e.label ? { label: tag + e.label } : {}) } : e);
           }
@@ -1557,10 +1633,12 @@ class DevRunner extends EventEmitter {
     if (r.status === 'queued') {
       r.status = 'stopped';
       r.pending = null;
+      this.dropQueue(r, 'stopped');
       this.touch(r);
       return;
     }
     if (!ACTIVE.includes(r.status)) return;
+    this.dropQueue(r, 'stopped'); // «Стоп» останавливает и то, что ждало своей очереди
     r.stopRequested = true; // и для подготовки ревью, если процессы ещё не запущены
     for (const child of this.procs.get(id) || []) {
       if (isWin) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
@@ -1621,13 +1699,28 @@ class DevRunner extends EventEmitter {
       // чужой worktree (ветка была открыта в Claude Code / другом месте) не трогаем
       if (!repo.shared && fs.existsSync(repo.worktree)) await git(repo.repoPath, ['worktree', 'remove', '--force', repo.worktree]).catch(() => {});
     }
-    // Пустую папку задачи убираем только внутри папки worktree (у ревью r.dir нет — там корень клона)
-    const root = path.resolve(store.getSettings().dev.worktreesDir);
-    if (r.dir && path.resolve(r.dir).startsWith(root + path.sep)) {
+    // Пустые папки задачи (линии, план, папка задачи, папки сведённых чатов) убираем только внутри папок ThreadWork
+    // (у ревью r.dir нет — там корень клона; у подключённой сессии cwd чужой)
+    const roots = [store.getSettings().dev.worktreesDir, path.join(app.getPath('userData'), 'tasks'), path.join(app.getPath('userData'), 'plans')]
+      .filter(Boolean).map((p) => path.resolve(p));
+    const ours = (d) => roots.some((root) => path.resolve(d).startsWith(root + path.sep));
+    if (r.task) {
+      const dirs = [
+        ...(r.lines || []).map((l) => this.lineRoot(r, l)), this.planRoot(r),
+        ...r.repos.filter((x) => !x.shared).map((x) => path.dirname(x.worktree)),
+        ...(r.planRepos || []).filter((p) => p.worktree).map((p) => path.dirname(p.path)),
+        ...(r.formerDirs || []), r.dir, this.homeOf(r),
+      ].filter(Boolean);
+      for (const d of [...new Set(dirs.map((x) => path.resolve(x)))].sort((a, b) => b.length - a.length)) {
+        if (ours(d)) { try { fs.rmdirSync(d); } catch { /* в папке остались файлы — не трогаем */ } }
+      }
+    } else if (r.dir && ours(r.dir)) {
       try { fs.rmdirSync(r.dir); } catch { /* в папке остались файлы — не трогаем */ }
     }
-    // вложения из чата этого запуска — наша служебная папка, удаляем вместе с запуском
-    try { fs.rmSync(attachDir(r), { recursive: true, force: true }); } catch { /* не критично */ }
+    // вложения из чата этого запуска (и сведённых в него чатов) — наша служебная папка, удаляем вместе с запуском
+    for (const id of [r.id, ...(r.formerIds || [])]) {
+      try { fs.rmSync(attachDir({ id }), { recursive: true, force: true }); } catch { /* не критично */ }
+    }
     this.runs.delete(id);
     store.setState('runs', this.list());
     this.emit('removed', id);

@@ -367,7 +367,7 @@ function registerIpc() {
     const r = runner.get(id);
     const { response } = await dialog.showMessageBox(win, {
       type: 'question', buttons: ['Push и создать MR', 'Отмена'], defaultId: 0, cancelId: 1,
-      title: 'Push', message: `Запушить ветки ${r?.key} (${r?.line}) в origin и создать draft MR там, где его нет?`,
+      title: 'Push', message: `Запушить ветки ${r?.key} в origin и создать draft MR там, где его нет?`,
       detail: (r?.repos || []).map((x) => `${x.name}: ${x.branch} → ${x.base}`).join('\n'),
     });
     if (response !== 0) return null;
@@ -377,10 +377,11 @@ function registerIpc() {
   });
   handle('dev:remove', async (id) => {
     const r = runner.get(id);
-    if (r?.line === 'review' || r?.imported) { await runner.remove(id); return true; } // у ревью и подключённых сессий нет своих worktree
+    // у ревью коллег и чатов без своих worktree (только план из чтения, подключённая сессия) удалять нечего
+    if (r?.line === 'review' || (!r?.repos?.some((x) => !x.shared) && !r?.planRepos?.some((p) => p.worktree))) { await runner.remove(id); return true; }
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['Удалить', 'Отмена'], defaultId: 1, cancelId: 1,
-      title: 'Удалить рабочую папку', message: `Удалить worktree для ${r?.key} (${r?.line})?`,
+      title: 'Удалить рабочую папку', message: `Удалить чат и worktree задачи ${r?.key}${r?.lines?.length ? ` (${r.lines.join(', ')})` : ''}?`,
       detail: 'Незакоммиченные изменения в этих папках пропадут. Ветки и коммиты останутся в репозиториях.',
     });
     if (response !== 0) return false;
@@ -459,7 +460,7 @@ function start() {
   });
   runner.on('finished', (r) => {
     const t = { done: 'готово', failed: 'ошибка', stopped: 'остановлено' }[r.status] || r.status;
-    if (r.line === 'review') {
+    if (r.line === 'review' || ['review', 'publish'].includes(r.jobKind)) {
       const res = r.reviewResults || [];
       const body = res.length === 1
         ? res[0].text
@@ -475,7 +476,7 @@ function start() {
         notify(`Ревью ${r.key} завершено — ${t}`, body, { tab: 'dev', id: r.id });
       }
       refreshReviews();
-    } else if (r.line === 'plan' && !r.needsAnswer && r.planAsk) {
+    } else if (r.jobKind === 'plan' && !r.needsAnswer && r.planAsk) {
       const a = r.planAsk;
       notify(a.state === 'published' ? `План ${r.key} опубликован в Jira` : `План ${r.key} готов — опубликовать в Jira?`,
         a.text.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.slice(0, 200) || '', { tab: 'dev', id: r.id });
@@ -483,7 +484,7 @@ function start() {
       const q = r.questions || [];
       notify(`Claude ждёт ответа: ${r.key}${q.length > 1 ? ` (${q.length} вопроса)` : ''}`, q[0] || 'Открой запуск во вкладке «Разработка»', { tab: 'dev', id: r.id });
     } else {
-      notify(`Claude: ${r.key} (${r.line}) — ${t}`, r.lastText || r.error || '', { tab: 'dev', id: r.id });
+      notify(`Claude: ${r.key} (${require('./logic.cjs').runJobLabel(r)}) — ${t}`, r.lastText || r.error || '', { tab: 'dev', id: r.id });
     }
     updateBadge();
     refreshBoard();

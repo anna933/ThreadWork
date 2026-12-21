@@ -1146,13 +1146,79 @@ test('taskPrompt: утверждённый план заменяет разве�
   assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, skill: '' }), /Утверждённый план/);
 });
 
-test('devBusy: идущая разработка блокирует новый запуск, план и ревью — нет', () => {
+test('devBusy: занятый чат задачи блокирует новый запуск, план и ревью коллег — нет', () => {
   assert.equal(L.devBusy([]), null);
   assert.equal(L.devBusy([{ line: 'plan', status: 'running' }, { line: 'review', status: 'queued' }]), null);
+  assert.equal(L.devBusy([{ id: 'K', line: 'hq', kind: 'plan', status: 'running' }]), null, 'план проверяет pickTaskPlan');
   assert.equal(L.devBusy([{ line: 'hq', status: 'done' }, { line: 'dev', status: 'failed' }]), null);
-  assert.match(L.devBusy([{ line: 'hq', status: 'running' }]), /уже идёт \(hq\)/);
-  assert.match(L.devBusy([{ line: 'dev', status: 'queued' }]), /уже идёт \(dev\)/);
+  assert.match(L.devBusy([{ line: 'hq', status: 'running' }]), /уже работает по задаче \(hq\)/);
+  assert.match(L.devBusy([{ line: 'dev', kind: 'task', status: 'queued' }]), /\(dev\)/);
+  assert.match(L.devBusy([{ line: 'hq', kind: 'review', self: true, status: 'running' }]), /саморевью/);
   assert.match(L.devBusy([{ line: 'hq', status: 'idle', needsAnswer: true }]), /ждёт ответа/);
+});
+
+test('pickTaskPlan: чат задачи занят не планом — план берётся', () => {
+  const jira = { text: 'jira plan', at: 1000 };
+  assert.equal(L.pickTaskPlan({ kind: 'task', status: 'running', planAsk: { text: 'p', state: 'published', at: 2000 } }, jira).source, 'session');
+  assert.equal(L.pickTaskPlan({ kind: 'review', status: 'idle', needsAnswer: true }, jira).source, 'jira');
+  assert.equal(L.pickTaskPlan({ kind: 'plan', status: 'queued' }, jira).reason, 'busy');
+});
+
+test('mergeTaskRuns: запуски задачи сводятся в один чат, ревью коллег остаются', () => {
+  const log = (t, text) => [{ t, kind: 'text', text }];
+  const runs = [
+    { id: 'NHQ-1@plan', key: 'NHQ-1', line: 'plan', dir: 'W/NHQ-1-plan', cwd: 'W/NHQ-1-plan', sessionId: 'sp', createdAt: 1, updatedAt: 5, status: 'done', kind: 'plan', log: log(1, 'plan'), costUsd: 1, agentMs: 10,
+      planAsk: { text: 'P', state: 'published', at: 4 }, planRepos: [{ name: 'hq', path: 'W/NHQ-1-plan/hq' }], planLine: 'hq' },
+    { id: 'NHQ-1@hq', key: 'NHQ-1', line: 'hq', dir: 'W/NHQ-1-hq', cwd: 'W/NHQ-1-hq', sessionId: 'sd', createdAt: 6, updatedAt: 20, status: 'done', kind: 'task', summary: 'Task', log: log(6, 'dev'), costUsd: 2, agentMs: 20,
+      repos: [{ name: 'hq', worktree: 'W/NHQ-1-hq/hq', branch: 'NHQ-1-hq' }], mrLinks: [{ ref: 'hq!1', url: 'u1' }] },
+    { id: 'review:NHQ-1', key: 'NHQ-1', line: 'review', self: true, sessionId: 'sr', cwd: 'C/hq', createdAt: 21, updatedAt: 30, status: 'done', kind: 'review', log: log(21, 'review'), costUsd: 4, effort: 'high',
+      reviewResults: [{ ref: 'hq!1' }], chatRef: 'hq!1', mrLinks: [{ ref: 'hq!1', url: 'u1' }] },
+    { id: 'review:NHQ-2', key: 'NHQ-2', line: 'review', self: false, sessionId: 'x', log: [], createdAt: 1 },
+    { id: 'NHQ-3@dev', key: 'NHQ-3', line: 'dev', dir: 'W/NHQ-3-dev', sessionId: 's3', log: log(1, 'only'), repos: [], createdAt: 1, updatedAt: 2 },
+  ];
+  const out = L.mergeTaskRuns(runs, 100);
+  assert.deepEqual(out.map((r) => r.id).sort(), ['NHQ-1', 'NHQ-3', 'review:NHQ-2']);
+  const m = out.find((r) => r.id === 'NHQ-1');
+  assert.equal(m.sessionId, 'sd', 'продолжается сессия разработки, не саморевью и не плана');
+  assert.equal(m.cwd, 'W/NHQ-1-hq');
+  assert.equal(m.line, 'hq');
+  assert.deepEqual(m.lines, ['hq']);
+  assert.equal(m.task, true);
+  assert.equal(m.summary, 'Task');
+  assert.equal(m.costUsd, 7);
+  assert.equal(m.agentMs, 30);
+  assert.equal(m.planAsk.state, 'published');
+  assert.equal(m.planLine, 'hq');
+  assert.deepEqual(m.reviewResults, [{ ref: 'hq!1' }]);
+  assert.equal(m.reviewEffort, 'high');
+  assert.equal(m.chatRef, undefined);
+  assert.deepEqual(m.repos, [{ name: 'hq', worktree: 'W/NHQ-1-hq/hq', branch: 'NHQ-1-hq', line: 'hq' }]);
+  assert.equal(m.mrLinks.length, 1);
+  assert.deepEqual(m.formerIds.sort(), ['NHQ-1@hq', 'NHQ-1@plan', 'review:NHQ-1']);
+  assert.deepEqual(m.formerDirs.sort(), ['W/NHQ-1-hq', 'W/NHQ-1-plan']);
+  const texts = m.log.map((e) => e.text);
+  assert.ok(texts.indexOf('plan') < texts.indexOf('dev') && texts.indexOf('dev') < texts.indexOf('review'));
+  assert.ok(texts.some((t) => /раньше отдельный чат: план/.test(t)));
+  assert.match(texts[texts.length - 1], /сведены в один.*разработка \(hq\)/);
+  assert.equal(m.createdAt, 1);
+  assert.equal(m.updatedAt, 30);
+  const one = out.find((r) => r.id === 'NHQ-3');
+  assert.equal(one.sessionId, 's3');
+  assert.equal(one.dir, 'W/NHQ-3-dev');
+  // повторный запуск миграции ничего не меняет
+  const again = L.mergeTaskRuns(out, 100);
+  assert.strictEqual(again.find((r) => r.id === 'NHQ-1'), m);
+  // только план и саморевью: сессия плана, сессия ревью не продолжается
+  const pr = L.mergeTaskRuns([runs[0], { ...runs[2], updatedAt: 50 }], 100)[0];
+  assert.equal(pr.sessionId, 'sp');
+  assert.equal(pr.line, null);
+  // только саморевью: сессии нет (она в клоне)
+  const r = L.mergeTaskRuns([runs[2]], 100)[0];
+  assert.equal(r.sessionId, null);
+  assert.equal(r.cwd, null);
+  assert.equal(r.status, 'done');
+  // предел лога
+  assert.equal(L.mergeTaskRuns(runs.slice(0, 3), 3)[0].log.length, 3);
 });
 
 test('permissionArgs: пусто — режим как в Claude Code, иначе --permission-mode', () => {

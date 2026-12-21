@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import PlanModal from './Plan.jsx';
 import { issueSearchText, matchesQuery } from './search.mjs';
+import { runJobLabel, taskRunOf, planActive, isActive } from './runlabel.mjs';
 import { ClaudeTimeBox, MyKindSelect, kindLabel } from './Time.jsx';
 import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd, CopyBtn, mdPlainAll } from './ui.jsx';
 
@@ -94,7 +95,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
         <IssuePanel i={selIssue} runs={runsByKey[selIssue.key] || []}
           onClose={() => setSel(null)} onStart={() => setStartFor(selIssue)} go={go} />
       )}
-      {startFor && <StartDialog issue={startFor} settings={settings} planRun={(runsByKey[startFor.key] || []).find((r) => r.line === 'plan')} onClose={() => setStartFor(null)} go={go} />}
+      {startFor && <StartDialog issue={startFor} settings={settings} planRun={taskRunOf(runsByKey[startFor.key])} onClose={() => setStartFor(null)} go={go} />}
       {planOpen && <PlanModal settings={settings} onClose={() => setPlanOpen(false)} go={go} />}
     </>
   );
@@ -151,7 +152,7 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
           </Chip>
         ) : (
           <Chip tone={RUN_STATUS[activeRun.status]?.[0]} onClick={() => go('dev', { id: activeRun.id })}>
-            Claude ({activeRun.line === 'review' ? 'ревью' : activeRun.line === 'plan' ? 'план' : activeRun.line}): {RUN_STATUS[activeRun.status]?.[1]}
+            Claude ({runJobLabel(activeRun)}): {RUN_STATUS[activeRun.status]?.[1]}
           </Chip>
         ))}
       </div>
@@ -161,7 +162,7 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
           {!canFix && conflictMrs.slice(0, 1).map((m) => (
             <button key={m.id} className="small" onClick={(e) => { e.stopPropagation(); resolveConflict(m, i, go); }}>Разрешить конфликт</button>
           ))}
-          {canPlan && <PlanButton small i={i} run={runs.find((r) => r.line === 'plan')} go={go} />}
+          {canPlan && <PlanButton small i={i} run={taskRunOf(runs)} go={go} />}
           {canStart && !conflictMrs.length && <StartButton small runs={runs} onStart={onStart} />}
         </div>
       )}
@@ -194,30 +195,29 @@ function statusHint(m, text) {
 }
 
 /**
- * Почему разработку начинать нельзя, по сессии плана: план ещё составляется или в нём вопросы. null — можно открыть окно
+ * Почему разработку начинать нельзя, по чату задачи: план ещё составляется или в нём вопросы. null — можно открыть окно
  * запуска (готовый план есть или его надо искать в Jira — окно проверит и без плана не запустит).
  */
-function planBlocked(planRun) {
-  if (!planRun) return null;
-  if (['running', 'preparing', 'queued'].includes(planRun.status)) return 'План задачи ещё составляется — дождись его';
-  if (planRun.needsAnswer || planRun.planAsk?.state === 'draft') return 'В плане задачи остались вопросы — ответь на них в чате плана';
+function planBlocked(run) {
+  if (!run) return null;
+  if (planActive(run)) return 'План задачи ещё составляется — дождись его';
+  if ((run.kind === 'plan' && run.needsAnswer) || run.planAsk?.state === 'draft') return 'В плане задачи остались вопросы — ответь на них в чате задачи';
   return null;
 }
 
-/** Разработка по задаче уже идёт (линия hq/dev работает, в очереди или ждёт ответа) — как devBusy в logic.cjs. */
+/** Агент уже работает по задаче (не над планом) или ждёт ответа — как devBusy в logic.cjs. */
 function devBusy(runs) {
-  const r = runs.find((x) => x.line !== 'plan' && x.line !== 'review'
-    && (x.needsAnswer || ['running', 'preparing', 'queued'].includes(x.status)));
-  if (!r) return null;
-  return r.needsAnswer ? `Разработка уже идёт (${r.line}): Claude ждёт ответа в чате` : `Разработка уже идёт (${r.line}) — открой её чат`;
+  const r = taskRunOf(runs);
+  if (!r || r.kind === 'plan' || !(r.needsAnswer || isActive(r))) return null;
+  return r.needsAnswer ? `Claude ждёт ответа в чате задачи (${runJobLabel(r)})` : `Claude уже работает по задаче (${runJobLabel(r)}) — открой её чат`;
 }
 
 /** «В разработку»: по плану задачи, без плана не запускается; пока разработка идёт — неактивна. */
 function StartButton({ runs, onStart, small }) {
-  const blocked = devBusy(runs) || planBlocked(runs.find((r) => r.line === 'plan'));
+  const blocked = devBusy(runs) || planBlocked(taskRunOf(runs));
   return (
     <button className={small ? 'small' : undefined} disabled={!!blocked}
-      title={blocked || 'Разработка по плану задачи (из сессии плана или из комментария в Jira). Без плана не запускается.'}
+      title={blocked || 'Разработка по плану задачи (из чата задачи или из комментария в Jira) — в том же чате и той же сессии Claude. Без плана не запускается.'}
       onClick={(e) => { e.stopPropagation(); onStart(); }}>▶ {small ? 'В разработку' : 'Запустить разработку'}</button>
   );
 }
@@ -229,7 +229,8 @@ function StartButton({ runs, onStart, small }) {
 function PlanButton({ i, run, go, small }) {
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState(null); // { lines, line, reason } — окно выбора линии
-  const active = run && ['running', 'preparing', 'queued'].includes(run.status);
+  const active = planActive(run);
+  const hasPlan = !!run?.planAsk;
   async function launch(line) {
     setBusy(true);
     try { const r = await api.devStartPlan(i.key, i.summary, line); setPick(null); go('dev', { id: r.id }); } catch (e) { alert(e.message); } finally { setBusy(false); }
@@ -248,7 +249,7 @@ function PlanButton({ i, run, go, small }) {
   if (active) return <button className={cls} onClick={(e) => { e.stopPropagation(); go('dev', { id: run.id }); }}>📝 {small ? 'План…' : 'План составляется…'}</button>;
   return (
     <>
-      <button className={cls} disabled={busy} title="Claude читает задачу, вики и код линии hq или dev (свежий origin, только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {busy && !pick ? '…' : small ? (run ? 'План заново' : 'План') : run ? 'Составить план заново' : 'Составить план'}</button>
+      <button className={cls} disabled={busy} title="Claude читает задачу, вики и код линии hq или dev (свежий origin, только чтение) и составляет план. Готовый план публикуется комментарием в Jira только по твоей кнопке в чате." onClick={start}>📝 {busy && !pick ? '…' : small ? (hasPlan ? 'План заново' : 'План') : hasPlan ? 'Составить план заново' : 'Составить план'}</button>
       {pick && (
         <span onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
           <Modal onClose={() => setPick(null)}>
@@ -392,7 +393,7 @@ function IssuePanel({ i, runs, onClose, onStart, go }) {
           <h5 style={{ margin: 0, whiteSpace: 'nowrap' }}>Merge requests</h5>
           <span style={{ display: 'inline-flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, alignItems: 'center' }}>
             <FixReviewButton i={i} runs={runs} go={go} />
-            {i.assignedToMe && <SelfReviewButton i={i} run={runs.find((r) => r.line === 'review')} go={go} />}
+            {i.assignedToMe && <SelfReviewButton i={i} run={taskRunOf(runs)} go={go} />}
             {i.mrs.length > 1 && <OpenAllMrsButton mrs={i.mrs} />}
           </span>
         </div>
@@ -405,12 +406,12 @@ function IssuePanel({ i, runs, onClose, onStart, go }) {
         {runs.map((r) => (
           <div key={r.id} className="small" style={{ marginBottom: 4 }}>
             <Chip tone={RUN_STATUS[r.status]?.[0]}>{RUN_STATUS[r.status]?.[1]}</Chip>
-            {r.line === 'review' ? (r.self ? 'саморевью' : 'ревью') : r.line === 'plan' ? `план${r.planAsk?.state === 'published' ? ' · опубликован в Jira' : r.planAsk?.state === 'ask' ? ' · ждёт решения о публикации' : ''}` : `линия ${r.line} · ${r.repos?.map((x) => x.name).join(', ')}`} · <button className="link" onClick={() => go('dev', { id: r.id })}>открыть</button>
+            {r.task ? `чат задачи · ${runJobLabel(r)}${r.lines?.length ? ` · линии ${r.lines.join(', ')}` : ''}${r.repos?.length ? ` · ${[...new Set(r.repos.map((x) => x.name))].join(', ')}` : ''}${r.planAsk?.state === 'published' ? ' · план опубликован в Jira' : r.planAsk?.state === 'ask' ? ' · план ждёт решения о публикации' : ''}` : runJobLabel(r)} · <button className="link" onClick={() => go('dev', { id: r.id })}>открыть</button>
           </div>
         ))}
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {canStartDev(i) && <StartButton runs={runs} onStart={onStart} />}
-          <PlanButton i={i} run={runs.find((r) => r.line === 'plan')} go={go} />
+          <PlanButton i={i} run={taskRunOf(runs)} go={go} />
         </div>
         {!runs.length && <div className="muted small">Запусков по задаче нет</div>}
       </div>
@@ -650,7 +651,7 @@ function StartDialog({ issue, settings, planRun, onClose, go }) {
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
         <button onClick={onClose}>Отмена</button>
         {plan && !plan.ok && (planRun && plan.reason !== 'none'
-          ? <button onClick={() => { onClose(); go('dev', { id: planRun.id }); }}>Открыть чат плана</button>
+          ? <button onClick={() => { onClose(); go('dev', { id: planRun.id }); }}>Открыть чат задачи</button>
           : <PlanButton i={issue} run={planRun} go={(...a) => { onClose(); go(...a); }} />)}
         <button className="primary" disabled={!plan?.ok || !lines.length || !repos.size || missing.length > 0} onClick={start}>Запустить Claude</button>
       </div>

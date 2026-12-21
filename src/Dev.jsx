@@ -6,6 +6,7 @@ import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
 import { runMrs, pushWaits, submoduleUpdateCmd } from './mrlinks.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
+import { runJobLabel } from './runlabel.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
 import { buildChat, groupSummary, toolCategory, toolLabel, liveStatus, TOOL_ICON } from './chatview.mjs';
 
@@ -155,7 +156,17 @@ function AttachSession({ onClose, onDone }) {
 }
 
 const needsMe = (r) => r.needsAnswer || pendingPermissions(r).length > 0 || pendingFindings(r).length > 0 || pendingAsks(r).length > 0 || pendingPlan(r);
-const lineLabel = (r) => (r.line === 'review' ? 'ревью' : r.line === 'plan' ? 'план' : r.imported ? 'Claude Code' : r.line);
+const lineLabel = runJobLabel;
+
+/** Шапка чата задачи: где идёт сессия, линии, план и очередь заданий. */
+function taskHeader(run) {
+  const parts = [`чат задачи · сейчас: ${runJobLabel(run)}`];
+  parts.push(run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : (run.cwd || run.dir || ''));
+  if (run.lines?.length) parts.push(`линии: ${run.lines.join(', ')}`);
+  if (run.planAsk) parts.push(`план${run.planLine ? ` от ${run.planLine}` : ''}: ${run.planAsk.state === 'published' ? 'опубликован в Jira' : run.planAsk.state === 'ask' ? 'ждёт решения о публикации' : 'черновик'}`);
+  if (run.queue?.length) parts.push(`в очереди: ${run.queue.map((q) => q.note.split('\n')[0]).join('; ')}`);
+  return parts.filter(Boolean).join(' · ');
+}
 
 /** «Открыть MR» в шапке запуска: один MR — он, несколько — все сразу, в браузере. */
 function OpenMrButton({ mrs }) {
@@ -342,11 +353,11 @@ function RunDetail({ run, issues = [] }) {
           {run.context?.model && <span className="xs" title="модель и усилие (effort) сессии Claude">{modelLabel(run.context.model)}{run.context.effort ? ` · ${run.context.effort}` : ''}</span>}
           <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>
         </div>
-        <div className="xs muted" style={{ margin: '4px 0' }}>{isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : isPlan ? `план задачи${run.planLine ? ` от линии ${run.planLine}` : ''}, только чтение${run.planRepos?.length ? ` · код: ${run.planRepos.map((x) => x.base ? `${x.name} (origin/${x.base})` : x.name).join(', ')}` : ''} · в Jira публикует ThreadWork` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>
+        <div className="xs muted" style={{ margin: '4px 0' }}>{run.task ? taskHeader(run) : isReview ? `/mr-review из ${run.cwd || '…'} · ${reviewModeText(run.reviewModes)}` : isPlan ? `план задачи${run.planLine ? ` от линии ${run.planLine}` : ''}, только чтение${run.planRepos?.length ? ` · код: ${run.planRepos.map((x) => x.base ? `${x.name} (origin/${x.base})` : x.name).join(', ')}` : ''} · в Jira публикует ThreadWork` : run.imported ? `сессия Claude Code из ${run.cwd}${run.imported.branch ? ` · ветка ${run.imported.branch}` : ''}` : run.dir}</div>
         <div>
           {(run.repos || []).map((r) => (
-            <Chip key={r.name} tone={r.git?.unpushed ? 'warn' : 'neu'}>
-              {r.name}: {r.branch} → {r.base}
+            <Chip key={`${r.name}@${r.line || ''}`} tone={r.git?.unpushed ? 'warn' : 'neu'}>
+              {r.line && run.lines?.length > 1 ? `${r.line} · ` : ''}{r.name}: {r.branch} → {r.base}
               {r.git ? ` · ${r.git.commits} комм.${r.git.unpushed ? `, ${r.git.unpushed} не запушено` : ''}${r.git.uncommitted ? `, ${r.git.uncommitted} изм. без коммита` : ''}${r.git.subDrift?.length ? `, ${r.git.subDrift.length} сабмод. не на пине` : ''}${r.git.untracked ? `, ${r.git.untracked} неотслеж.` : ''}` : ''}
             </Chip>
           ))}
@@ -359,9 +370,9 @@ function RunDetail({ run, issues = [] }) {
           {!isReview && !isPlan && <button onClick={act(() => api.devEditor(run.id))}>VS Code</button>}
           {!isReview && !isPlan && !run.imported && <button onClick={act(async () => setDiff(await api.devDiff(run.id)))}>Diff</button>}
           {/* у подключённой сессии свои ветки появляются после работы с MR (замечания, конфликт) — пушит их человек этой кнопкой */}
-          {!isReview && !isPlan && (!run.imported || run.repos?.length > 0) && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
+          {!isReview && !isPlan && ((!run.imported && !run.task) || run.repos?.length > 0) && <button disabled={active} onClick={act(() => api.devPushMr(run.id))}>Push и MR</button>}
           <span className="spacer" />
-          <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{isReview || isPlan || run.imported ? 'Убрать из списка' : 'Удалить worktree'}</button>
+          <button disabled={active} onClick={act(() => api.devRemove(run.id))}>{run.task ? (run.repos?.some((x) => !x.shared) || run.planRepos?.some((p) => p.worktree) ? 'Удалить чат и worktree' : 'Убрать из списка') : isReview || isPlan || run.imported ? 'Убрать из списка' : 'Удалить worktree'}</button>
         </div>
         {showTime && <ClaudeTimeBox issueKey={run.key} agentSeconds={Math.round((run.agentMs || 0) / 1000)} />}
         {run.authError && !active && <div style={{ marginTop: 8 }}><LoginHint after="повтори: отправь сообщение в чат или запусти задачу снова" /></div>}
@@ -453,7 +464,7 @@ function RunDetail({ run, issues = [] }) {
       </div>
       {diff != null && (
         <Modal wide onClose={() => setDiff(null)}>
-          <h3>Diff {run.key} ({run.line})</h3>
+          <h3>Diff {run.key}{run.lines?.length ? ` (${run.lines.join(', ')})` : ''}</h3>
           <div className="diff">
             {diff.split('\n').map((l, i) => (
               <div key={i} className={l.startsWith('###') ? 'hd' : l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : ''}>{l || ' '}</div>

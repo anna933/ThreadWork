@@ -265,7 +265,9 @@ export function SelfReviewButton({ i, run, go }) {
   const mine = i.mrs.filter((m) => m.mine && m.state === 'opened');
   if (!mine.length) return null;
   const todo = mine.filter((m) => !m.mrReview?.current);
-  const busy = run && ['queued', 'preparing', 'running'].includes(run.status);
+  // в чате задачи саморевью — одно из заданий: чип и блокировка только пока идёт оно само (иначе встанет в очередь)
+  const reviewing = run && (run.line === 'review' || ['review', 'publish'].includes(run.kind));
+  const busy = reviewing && ['queued', 'preparing', 'running'].includes(run.status);
   async function start(list) {
     try {
       const r = await api.devReview(i.key, i.summary, list.map((m) => mrForRunner(m, i.key, i.summary)), model, true, effort);
@@ -275,7 +277,7 @@ export function SelfReviewButton({ i, run, go }) {
   const [tone, text] = run ? RUN_STATUS[run.status] || ['neu', run.status] : [];
   return (
     <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-      {run && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude: {text}</Chip>}
+      {reviewing && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude: {text}</Chip>}
       {!busy && <TaskReviewModel taskKey={i.key} />}
       {busy ? null : todo.length > 0 ? (
         <button className="small"

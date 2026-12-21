@@ -1206,15 +1206,135 @@ function transitionMissing(form, values = {}) {
   }).map((f) => f.name);
 }
 
+/** Ревью задачи коллеги — отдельный чат `review:KEY`; всё по своей задаче идёт в один чат задачи. */
+function isColleagueReview(r) {
+  return r?.line === 'review' && !r.self;
+}
+
+/** Чем занят чат задачи сейчас (или чем был занят последним): для подписей и причин. */
+function runJobLabel(r) {
+  if (!r) return '';
+  if (isColleagueReview(r)) return 'ревью';
+  const k = r.kind || r.jobKind;
+  if (k === 'plan' || r.line === 'plan') return 'план';
+  if (k === 'review' || k === 'publish' || r.line === 'review') return 'саморевью';
+  if (k === 'conflict') return 'конфликт';
+  if (k === 'threads' || k === 'reviewfix') return 'замечания';
+  return r.line || (r.imported ? 'Claude Code' : 'задача');
+}
+
 /**
- * Почему по задаче нельзя начать новую разработку: по одной из линий (hq/dev) Claude уже работает, в очереди
- * или ждёт ответа. Запуски плана и ревью не мешают. runs — запуски задачи. → текст причины или null.
+ * Почему по задаче нельзя начать новую разработку: в чате задачи Claude уже работает, в очереди
+ * или ждёт ответа. План (его проверяет pickTaskPlan) и ревью коллег не мешают. runs — запуски задачи. → текст причины или null.
  */
 function devBusy(runs) {
-  const r = (runs || []).find((x) => x.line !== "plan" && x.line !== "review"
+  const r = (runs || []).find((x) => !isColleagueReview(x) && (x.kind || (x.line === 'plan' ? 'plan' : '')) !== 'plan'
     && (x.needsAnswer || ["running", "preparing", "queued"].includes(x.status)));
   if (!r) return null;
-  return r.needsAnswer ? `Разработка уже идёт (${r.line}): Claude ждёт ответа в чате` : `Разработка уже идёт (${r.line}) — открой её чат`;
+  return r.needsAnswer ? `Claude ждёт ответа в чате задачи (${runJobLabel(r)})` : `Claude уже работает по задаче (${runJobLabel(r)}) — открой её чат`;
+}
+
+const DEV_LINE = (l) => !!l && l !== 'plan' && l !== 'review' && !/^cc-/.test(l);
+const runRole = (r) => (r.line === 'plan' ? 'plan' : r.line === 'review' ? 'review' : r.imported ? 'imported' : 'dev');
+const runTime = (r) => r.updatedAt || r.createdAt || 0;
+const newest = (xs) => [...xs].sort((a, b) => runTime(b) - runTime(a))[0] || null;
+
+/**
+ * Старые записи runs.json → один чат на задачу. Раньше у задачи были отдельные запуски `KEY@hq`, `KEY@dev`,
+ * `KEY@plan`, `KEY@cc-…` (подключённая сессия) и `review:KEY` (саморевью) — каждый со своей сессией Claude.
+ * Теперь запуск задачи один, id = KEY. Лог — подряд по запускам с разделителями; продолжается сессия
+ * последней разработки (иначе — плана); сессии саморевью шли в клонах, их продолжить из чата задачи нельзя.
+ * Ревью задач коллег (`review:KEY` без self) остаются как есть. maxLog — предел записей лога.
+ */
+function mergeTaskRuns(runs, maxLog = 2000) {
+  const out = [];
+  const groups = new Map();
+  for (const r of runs || []) {
+    if (!r?.key || isColleagueReview(r)) { out.push(r); continue; }
+    if (!groups.has(r.key)) groups.set(r.key, []);
+    groups.get(r.key).push(r);
+  }
+  for (const [key, list] of groups) {
+    if (list.length === 1 && list[0].id === key) out.push(list[0]);
+    else out.push(mergeTaskGroup(key, list, maxLog));
+  }
+  return out;
+}
+
+function mergeTaskGroup(key, list, maxLog) {
+  const byTime = [...list].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const base = list.find((x) => x.id === key) || null;
+  const withSession = list.filter((x) => x.sessionId && (x === base || runRole(x) !== 'review'));
+  const primary = newest(withSession.filter((x) => x === base || runRole(x) !== 'plan')) || newest(withSession) || base || newest(list);
+  const plan = list.find((x) => x !== base && runRole(x) === 'plan') || null;
+  const review = newest(list.filter((x) => x !== base && runRole(x) === 'review'));
+  const latest = newest(list);
+  const lines = [...new Set(byTime.flatMap((x) => x.lines || (DEV_LINE(x.line) ? [x.line] : [])))];
+  const repos = [];
+  for (const x of byTime) {
+    if (x !== base && (runRole(x) === 'plan' || runRole(x) === 'review')) continue;
+    for (const repo of x.repos || []) {
+      if (repos.some((y) => y.worktree === repo.worktree)) continue;
+      repos.push({ ...repo, line: repo.line || (DEV_LINE(x.line) ? x.line : null) });
+    }
+  }
+  const label = (x) => ({ plan: 'план', review: 'саморевью', imported: 'сессия Claude Code' }[runRole(x)] || `разработка (${x.line})`);
+  let log = [];
+  for (const x of byTime) {
+    if (x !== base) log.push({ t: x.log?.[0]?.t || x.createdAt || 0, kind: 'info', text: `— раньше отдельный чат: ${label(x)} —` });
+    log.push(...(x.log || []));
+  }
+  if (list.length > 1 || !base) {
+    log.push({ t: runTime(latest), kind: 'info', text: `Чаты задачи сведены в один: дальше всё по ${key} — здесь, в одной сессии Claude${primary?.sessionId && runRole(primary) !== 'review' ? ` (продолжается сессия: ${primary === base ? 'задачи' : label(primary)})` : ''}.` });
+  }
+  if (log.length > maxLog) log = log.slice(log.length - maxLog);
+  const keepSession = primary && (primary === base || runRole(primary) !== 'review');
+  const pick = (field, ...from) => { for (const x of from) if (x && x[field] != null) return x[field]; return undefined; };
+  const sum = (f) => list.reduce((a, x) => a + (x[f] || 0), 0);
+  const mrLinks = [];
+  for (const x of byTime) for (const m of x.mrLinks || []) if (m?.url && !mrLinks.some((y) => y.url === m.url)) mrLinks.push(m);
+  const merged = {
+    ...(keepSession ? primary : {}),
+    id: key, key, task: true, self: true,
+    summary: pick('summary', newest(list.filter((x) => x.summary))) || '',
+    line: lines[lines.length - 1] || null,
+    lines,
+    dir: (keepSession && primary.dir) || base?.dir || null,
+    cwd: keepSession ? (primary.cwd || primary.dir || null) : null,
+    sessionId: keepSession ? primary.sessionId || null : null,
+    context: keepSession ? primary.context || null : null,
+    imported: keepSession ? primary.imported || null : null,
+    status: keepSession ? primary.status : (latest.status === 'idle' ? 'idle' : 'done'),
+    kind: keepSession ? primary.kind : latest.kind,
+    jobKind: keepSession ? primary.jobKind : latest.jobKind,
+    repos,
+    log,
+    lastText: latest.lastText || '',
+    createdAt: Math.min(...list.map((x) => x.createdAt || Infinity).filter(Number.isFinite), Date.now()),
+    updatedAt: Math.max(...list.map(runTime)),
+    finishedAt: Math.max(0, ...list.map((x) => x.finishedAt || 0)) || undefined,
+    costUsd: sum('costUsd'),
+    agentMs: sum('agentMs'),
+    mrLinks,
+    permissionAsks: byTime.flatMap((x) => x.permissionAsks || []),
+    planAsk: pick('planAsk', base, plan) ?? null,
+    planComment: pick('planComment', base, plan),
+    planRepos: pick('planRepos', base, plan),
+    planLine: pick('planLine', base, plan),
+    reviewResults: pick('reviewResults', base, review),
+    reviewModes: pick('reviewModes', base, review),
+    reviewSessions: pick('reviewSessions', base, review),
+    findingAsks: pick('findingAsks', base, review),
+    approvalAsks: pick('approvalAsks', base, review),
+    reviewEffort: pick('reviewEffort', base) ?? pick('effort', review),
+    formerIds: [...new Set([...(base?.formerIds || []), ...list.map((x) => x.id).filter((id) => id !== key)])],
+    formerDirs: [...new Set([...(base?.formerDirs || []), ...list.filter((x) => x !== base && x.dir && runRole(x) !== 'imported').map((x) => x.dir)])],
+    queue: [],
+  };
+  delete merged.chatRef;
+  delete merged.effort;
+  for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k];
+  return merged;
 }
 
 /** Для агента: обращаться к разработчику без рода (одной строкой, без %: идёт через cmd.exe). */
@@ -1519,7 +1639,7 @@ function findJiraPlan(comments, signature = TASK_PLAN_SIGNATURE) {
 }
 
 /**
- * Какой план брать в разработку. planRun — запуск `KEY@plan` (или null), jiraPlan — из findJiraPlan.
+ * Какой план брать в разработку. planRun — чат задачи `KEY` (или null), jiraPlan — из findJiraPlan.
  * План из сессии годен, когда в нём нет открытых вопросов (опубликован, ждёт решения о публикации
  * или от публикации отказались); из двух годных берётся более свежий. Пока план составляется или
  * ждёт ответа на вопросы — разработку не начинаем, даже если в Jira лежит старый план.
@@ -1527,8 +1647,10 @@ function findJiraPlan(comments, signature = TASK_PLAN_SIGNATURE) {
  */
 function pickTaskPlan(planRun, jiraPlan) {
   const ask = planRun?.planAsk;
-  if (planRun && ['queued', 'preparing', 'running'].includes(planRun.status)) return { ok: false, reason: 'busy' };
-  if (planRun?.needsAnswer || ask?.state === 'draft') return { ok: false, reason: 'questions' };
+  // в чате задачи идёт или ждёт ответа не план (разработка, саморевью) — это не про план
+  const planJob = !!planRun && (planRun.kind || 'plan') === 'plan';
+  if (planJob && ['queued', 'preparing', 'running'].includes(planRun.status)) return { ok: false, reason: 'busy' };
+  if ((planJob && planRun.needsAnswer) || ask?.state === 'draft') return { ok: false, reason: 'questions' };
   const local = ask?.text && ['ask', 'published', 'declined'].includes(ask.state)
     ? { ok: true, source: 'session', text: ask.text, at: ask.at || 0, published: ask.state === 'published' } : null;
   const jira = jiraPlan?.text ? { ok: true, source: 'jira', text: jiraPlan.text, at: jiraPlan.at || 0, published: true } : null;
@@ -1816,6 +1938,6 @@ module.exports = {
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
-  pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, NO_DEPLOY, parseComponents, planComponents,
+  pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };

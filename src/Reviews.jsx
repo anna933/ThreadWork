@@ -155,7 +155,7 @@ function MyMrs({ board, who, go, runsByKey = {} }) {
             <span>{i.status}</span>
             <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               <FixReviewButton i={i} runs={runsByKey[i.key] || []} go={go} />
-              <SelfReviewButton i={i} run={(runsByKey[i.key] || []).find((r) => r.line === 'review')} go={go} />
+              <SelfReviewButton i={i} run={(runsByKey[i.key] || []).find((r) => r.task)} go={go} />
               <OpenAllMrsButton mrs={mrs} />
             </span>
           </div>

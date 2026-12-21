@@ -147,7 +147,7 @@ async function collect(from, to, runner) {
   // ---- Запуски Claude из ThreadWork ----
   for (const r of runner.list()) {
     if (!r.finishedAt || !inWin(r.finishedAt) || (r.line === 'review' && !r.self)) continue;
-    task(r.key).agent.push({ what: r.line === 'review' ? 'саморевью' : `разработка (${r.line})`, status: r.status });
+    task(r.key).agent.push({ what: require('./logic.cjs').runJobLabel(r), status: r.status });
   }
 
   // названия задач, которых нет в выборках Jira
