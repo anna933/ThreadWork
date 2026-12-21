@@ -1251,6 +1251,19 @@ test('createKeyCache: повтор из кэша, пустое живёт мен
   await assert.rejects(get('B'), /too many/);
 });
 
+test('createKeyCache: после отказа GitLab по частоте поиск на паузе', async () => {
+  let t = 0; const calls = []; let limited = true;
+  const get = L.createKeyCache(async (k) => { calls.push(k); if (limited) throw new Error('glab: This endpoint has been requested too many times. Try again later.'); return [{ id: k }]; },
+    { blockMs: 100, now: () => t });
+  await assert.rejects(get('A'), /too many/);
+  await assert.rejects(get('B'), /too many/); // B не запрашивался — пауза
+  assert.deepEqual(calls, ['A']);
+  t = 150; limited = false;
+  assert.deepEqual(await get('B'), [{ id: 'B' }]);
+  assert.ok(L.isRateLimit('GitLab ограничил частоту запросов — повторю через пару минут'));
+  assert.ok(!L.isRateLimit('glab: 404 Not Found'));
+});
+
 test('isAuthError: истёкший или отсутствующий вход Claude Code, а не любая ошибка', () => {
   assert.ok(L.isAuthError('Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.'));
   assert.ok(L.isAuthError('Invalid API key · Please run /login'));

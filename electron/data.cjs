@@ -58,7 +58,7 @@ function reviewersOf(issue, s) {
   return { l1: personName(u1), l2: personName(u2), l1Id: u1?.accountId, l2Id: u2?.accountId };
 }
 
-/** MR задачи по ключу: кэш 15 мин (пусто — 5 мин), общий для доски и очереди ревью. */
+/** MR задачи по ключу: кэш 15 мин (пусто — 30 мин, после отказа GitLab по частоте — пауза 2 мин), общий для доски и очереди ревью. */
 const mrsForKeyCached = L.createKeyCache((key) => gitlab.mrsForKey(key));
 
 async function loadBoard(agentSecondsByKey = {}) {
@@ -73,8 +73,9 @@ async function loadBoard(agentSecondsByKey = {}) {
   const keys = new Set(jb.issues.map((i) => i.key));
   // MR, влитые до начала спринта (NHQ-7001: hq!958 влит 11.12, спринт начался позже), в общий запрос не попадают —
   // для задач без MR ищем их по ключу (с кэшем, чтобы не спрашивать GitLab каждый опрос)
-  const missing = [...keys].filter((k) => !byKey[k]);
-  const found = await gitlab.mapLimit(missing, 4, (k) => mrsForKeyCached(k).catch(() => []));
+  // Задачи «К выполнению» (статус new) MR ещё не имеют — их не ищем: поиск GitLab ограничен по частоте
+  const missing = jb.issues.filter((i) => !byKey[i.key] && i.fields.status?.statusCategory?.key !== 'new').map((i) => i.key);
+  const found = await gitlab.mapLimit(missing, 2, (k) => mrsForKeyCached(k).catch(() => []));
   missing.forEach((k, n) => { if (found[n].length) byKey[k] = found[n]; });
   // Только MR задач текущего спринта
   const relevant = [...new Set(Object.entries(byKey).filter(([k]) => keys.has(k)).flatMap(([, list]) => list))];
@@ -119,8 +120,11 @@ async function loadReviews() {
   const ctx = await context();
   const { s } = ctx;
   const queue = await jira.myReviewQueue();
-  const boardByKey = L.mapMrsToIssues(lastBoardMrs);
-  const results = await gitlab.mapLimit(queue, 4, async (it) => {
+  // Сначала MR без поиска: открытые MR группы (с доски или одним списком) и MR, где я ревьюер
+  if (!lastBoardMrs.length) lastBoardMrs = await gitlab.openedMrs().catch(() => []);
+  const reviewerMrs = await gitlab.reviewerMrs().catch(() => []);
+  const boardByKey = L.mapMrsToIssues([...lastBoardMrs, ...(reviewerMrs || []).filter((m) => !lastBoardMrs.some((b) => b.id === m.id))]);
+  const results = await gitlab.mapLimit(queue, 2, async (it) => {
     let all = boardByKey[it.key] || [];
     let list = all.filter((m) => m.state === 'opened');
     if (!list.length) { all = await mrsForKeyCached(it.key); list = all.filter((m) => m.state === 'opened'); }
@@ -137,7 +141,6 @@ async function loadReviews() {
   // Сбой GitLab по одной задаче не должен ронять всю очередь — она уходит в failed
   const { items, failed } = L.splitQueueResults(queue, results);
   const keys = new Set(queue.map((q) => q.key));
-  const reviewerMrs = await gitlab.reviewerMrs().catch(() => []);
   const extra = (reviewerMrs || []).filter((m) => !L.extractKeys(m.title, m.source_branch).some((k) => keys.has(k)))
     .map((m) => ({ ref: L.shortRef(m), url: m.web_url, title: m.title, authorName: m.author?.name }));
 

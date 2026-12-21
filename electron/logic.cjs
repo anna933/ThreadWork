@@ -1781,16 +1781,29 @@ function splitQueueResults(queue, results) {
  * Найденное живёт fullMs, пустой ответ — emptyMs (MR может скоро появиться).
  * Если GitLab отказал, а старый ответ есть — отдаём его, а не ошибку.
  */
-function createKeyCache(fetch, { fullMs = 15 * 60000, emptyMs = 5 * 60000, now = Date.now } = {}) {
+/** GitLab отказал из-за частоты запросов («This endpoint has been requested too many times», 429). */
+function isRateLimit(msg) {
+  return /requested too many times|too many requests|\b429\b|частоту запросов/i.test(String(msg || ''));
+}
+
+/**
+ * Кэш поиска MR по ключу. Поиск (search=) GitLab ограничивает по частоте, поэтому: пустой ответ живёт emptyMs,
+ * а после отказа «слишком много запросов» поиск blockMs не делается совсем — отдаём старый ответ или ту же ошибку,
+ * не добивая лимит (21.12: очередь ревью падала по всем задачам сразу).
+ */
+function createKeyCache(fetch, { fullMs = 15 * 60000, emptyMs = 30 * 60000, blockMs = 2 * 60000, now = Date.now } = {}) {
   const cache = new Map();
+  let blockedUntil = 0; let blockErr = null;
   return async function get(key) {
     const c = cache.get(key);
     if (c && now() - c.at < (c.list.length ? fullMs : emptyMs)) return c.list;
+    if (now() < blockedUntil) { if (c) return c.list; throw blockErr; }
     try {
       const list = await fetch(key);
       cache.set(key, { at: now(), list });
       return list;
     } catch (e) {
+      if (isRateLimit(e.message)) { blockedUntil = now() + blockMs; blockErr = e; }
       if (c) return c.list;
       throw e;
     }
@@ -1959,7 +1972,7 @@ function describePermission(toolName, input = {}) {
 
 module.exports = {
   createKeyCache,
-  TASK_STAGES, stageOfJob, withStage, taskStages,
+  TASK_STAGES, stageOfJob, withStage, taskStages, isRateLimit,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
   PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,

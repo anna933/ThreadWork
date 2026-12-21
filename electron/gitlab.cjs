@@ -10,6 +10,7 @@ function api(endpoint, { method } = {}) {
       if (err) {
         const msg = (stderr || err.message).trim();
         if (/no such host|dial tcp/i.test(msg)) return reject(new Error(`GitLab ${host} недоступен — включён ли VPN?`));
+        if (/requested too many times|too many requests|\b429\b/i.test(msg)) return reject(new Error('GitLab ограничил частоту запросов — повторю через пару минут'));
         if (/401|unauthor/i.test(msg)) return reject(new Error(`glab не авторизован на ${host}: glab auth login --hostname ${host}`));
         return reject(new Error(`glab: ${msg.slice(0, 400)}`));
       }
@@ -49,6 +50,11 @@ async function boardMrs(mergedSince) {
     pages(scopeBase(), `state=merged&scope=all&order_by=updated_at&updated_after=${enc(mergedSince)}`, 3),
   ]);
   return [...opened, ...merged];
+}
+
+/** Открытые MR группы — для очереди ревью, если доска ещё не загружалась. */
+async function openedMrs() {
+  return pages(scopeBase(), 'state=opened&scope=all&order_by=updated_at');
 }
 
 async function reviewerMrs() {
@@ -142,4 +148,4 @@ async function myMrsSince(sinceIso) {
   return { created: created || [], merged: merged || [] };
 }
 
-module.exports = { api, me, reset, boardMrs, reviewerMrs, mrsForKey, mrDetails, mapLimit, events, mr, myMrsSince };
+module.exports = { api, me, reset, boardMrs, openedMrs, reviewerMrs, mrsForKey, mrDetails, mapLimit, events, mr, myMrsSince };
