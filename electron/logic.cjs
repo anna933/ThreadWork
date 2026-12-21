@@ -864,6 +864,30 @@ function pushOrder(repos, gitmodules = {}) {
   return [...list.filter((x) => subs.has(x)), ...list.filter((x) => !subs.has(x))];
 }
 
+/**
+ * Разбор `git status --porcelain=v2`. Сабмодуль, у которого изменился только checkout
+ * (в папке другой коммит, чем пин в HEAD; в индексе ничего, внутри правок нет), — не правка без коммита,
+ * а рассинхрон: так бывает после слияния, когда пин взят из базы, а папку не обновили.
+ * Коммитить его нельзя — откатит пин; push он не мешает. Неотслеживаемое — сборочные хвосты.
+ * Возвращает { uncommitted, untracked, submodules: [{ path, pinned }] }.
+ */
+function parseGitStatus(text) {
+  const res = { uncommitted: 0, untracked: 0, submodules: [] };
+  for (const line of String(text || '').split('\n').map((l) => l.replace(/\r$/, '')).filter(Boolean)) {
+    if (line.startsWith('? ')) { res.untracked++; continue; }
+    if (line.startsWith('! ') || line.startsWith('#')) continue;
+    const f = line.split(' ');
+    const [kind, xy, sub] = f;
+    if (kind === '1' && xy === '.M' && /^SC\.[.U]$/.test(sub || '')) {
+      res.submodules.push({ path: f.slice(8).join(' '), pinned: f[6] });
+      continue;
+    }
+    if (kind === '1' && xy === '.M' && /^S\.\.U$/.test(sub || '')) { res.untracked++; continue; }
+    res.uncommitted++;
+  }
+  return res;
+}
+
 // ---------- Время в часовом поясе (для отчёта к дейлику) ----------
 
 /** Части даты в поясе tz: { y, mo, d, h, mi, wd } (wd: 0 = вс). */
@@ -1741,7 +1765,7 @@ module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
-  projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor,
+  projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,

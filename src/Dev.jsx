@@ -4,7 +4,7 @@ import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
-import { runMrs, pushWaits } from './mrlinks.mjs';
+import { runMrs, pushWaits, submoduleUpdateCmd } from './mrlinks.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
 import { buildChat, groupSummary, toolCategory, toolLabel, liveStatus, TOOL_ICON } from './chatview.mjs';
@@ -223,7 +223,7 @@ export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
                   : pendingPlan(r) ? <Chip tone="ok">📝 план: в Jira?</Chip>
                   : r.planAsk?.state === 'published' && r.status === 'done' ? <Chip tone="ok">📝 план в Jira</Chip>
-                  : pushWaits(r).length ? <Chip tone="warn">⬆ ждёт пуша</Chip>
+                  : pushWaits(r).some((w) => w.unpushed || w.uncommitted) ? <Chip tone="warn">⬆ ждёт пуша</Chip>
                   : <Chip tone={tone}>{text}</Chip>}
               </div>
               <div className="small">{r.summary}</div>
@@ -255,10 +255,25 @@ function PushWait({ run, onPush }) {
               {w.unpushed > 0 && n(w.unpushed, 'коммит не запушен', 'коммита не запушено', 'коммитов не запушено')}
               {w.unpushed > 0 && w.uncommitted > 0 && ' · '}
               {w.uncommitted > 0 && n(w.uncommitted, 'файл без коммита', 'файла без коммита', 'файлов без коммита')}
+              {(w.unpushed > 0 || w.uncommitted > 0) && w.subDrift.length > 0 && ' · '}
+              {w.subDrift.length > 0 && n(w.subDrift.length, 'сабмодуль не на пине', 'сабмодуля не на пине', 'сабмодулей не на пине')}
             </span>
           </div>
         ))}
         {waits.some((w) => w.uncommitted > 0) && <div className="xs muted" style={{ marginTop: 6 }}>Репозиторий с правками без коммита «Push и MR» пропустит — попроси Claude закоммитить.</div>}
+        {waits.filter((w) => w.subDrift.length).map((w) => {
+          const cmd = submoduleUpdateCmd(w.worktree, w.subDrift.map((d) => d.path));
+          return (
+            <div key={`drift-${w.name}`} className="xs muted" style={{ marginTop: 6 }}>
+              <b>{w.name}</b>: папки сабмодулей стоят не на пинах из коммита — {w.subDrift.map((d) => `${d.path} (в коммите ${d.pinned}, в папке ${d.actual || '?'})`).join(', ')}.
+              {' '}Это не правки: push не мешает, коммитить не нужно — коммит вернёт старый пин. Если пин в коммите верный, обнови папки:
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4 }}>
+                <code style={{ flex: 1, overflowX: 'auto', whiteSpace: 'nowrap' }}>{cmd}</code>
+                <button onClick={() => navigator.clipboard.writeText(cmd)}>Копировать</button>
+              </div>
+            </div>
+          );
+        })}
         {canPush && (
           <div style={{ marginTop: 8 }}>
             <button className="primary" disabled={busy} onClick={async () => { setBusy(true); try { await onPush(); } finally { setBusy(false); } }}>{busy ? 'Пушу…' : 'Push и MR'}</button>
@@ -332,7 +347,7 @@ function RunDetail({ run, issues = [] }) {
           {(run.repos || []).map((r) => (
             <Chip key={r.name} tone={r.git?.unpushed ? 'warn' : 'neu'}>
               {r.name}: {r.branch} → {r.base}
-              {r.git ? ` · ${r.git.commits} комм.${r.git.unpushed ? `, ${r.git.unpushed} не запушено` : ''}${r.git.uncommitted ? `, ${r.git.uncommitted} изм. без коммита` : ''}${r.git.untracked ? `, ${r.git.untracked} неотслеж.` : ''}` : ''}
+              {r.git ? ` · ${r.git.commits} комм.${r.git.unpushed ? `, ${r.git.unpushed} не запушено` : ''}${r.git.uncommitted ? `, ${r.git.uncommitted} изм. без коммита` : ''}${r.git.subDrift?.length ? `, ${r.git.subDrift.length} сабмод. не на пине` : ''}${r.git.untracked ? `, ${r.git.untracked} неотслеж.` : ''}` : ''}
             </Chip>
           ))}
         </div>

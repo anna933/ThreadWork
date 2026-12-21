@@ -8,7 +8,7 @@ const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError, mrLinksOf, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi } = require('./logic.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -1421,15 +1421,19 @@ class DevRunner extends EventEmitter {
       const [ahead, stat, dirty] = await Promise.all([
         git(repo.worktree, ['rev-list', '--count', `${base}..HEAD`]).catch(() => '0'),
         git(repo.worktree, ['diff', '--shortstat', `${base}...HEAD`]).catch(() => ''),
-        git(repo.worktree, ['status', '--porcelain']).catch(() => ''),
+        git(repo.worktree, ['status', '--porcelain=v2']).catch(() => ''),
       ]);
       const unpushed = await git(repo.worktree, ['rev-list', '--count', '@{u}..HEAD']).catch(() => ahead);
-      const lines = dirty.split('\n').filter(Boolean);
-      // Неотслеживаемые файлы (??) — сборочные хвосты агента, push они не мешают
+      // неотслеживаемое — сборочные хвосты; сабмодуль не на пине — рассинхрон, не правка (push не мешает)
+      const st = parseGitStatus(dirty);
+      const subDrift = [];
+      for (const s of st.submodules) {
+        const actual = await git(path.join(repo.worktree, s.path), ['rev-parse', 'HEAD']).catch(() => '');
+        subDrift.push({ path: s.path, pinned: s.pinned.slice(0, 8), actual: actual.slice(0, 8) });
+      }
       repo.git = {
         commits: Number(ahead) || 0, unpushed: Number(unpushed) || 0, stat,
-        uncommitted: lines.filter((l) => !l.startsWith('??')).length,
-        untracked: lines.filter((l) => l.startsWith('??')).length,
+        uncommitted: st.uncommitted, untracked: st.untracked, subDrift,
       };
     }
     this.touch(r);

@@ -22,13 +22,23 @@ export function runMrs(run, issues = []) {
 /**
  * Что в ветках запуска ещё не в GitLab — для карточки «Ждёт пуша» в чате и метки в списке.
  * Ревью и план веток не пушат; у идущего агента коммиты ещё меняются — тогда ничего.
- * Возвращает [{ name, branch, unpushed, uncommitted }] только по репозиториям с незапушенными коммитами
- * или незакоммиченными правками (неотслеживаемые файлы — сборочные хвосты, их не считаем).
+ * Возвращает [{ name, branch, worktree, unpushed, uncommitted, subDrift }] только по репозиториям с незапушенными
+ * коммитами, незакоммиченными правками или сабмодулями не на пине коммита (subDrift — [{ path, pinned, actual }]).
+ * Неотслеживаемые файлы — сборочные хвосты, их не считаем.
  */
 export function pushWaits(run) {
   if (!run || run.line === 'review' || run.line === 'plan') return [];
   if (['running', 'preparing', 'queued'].includes(run.status)) return [];
   return (run.repos || [])
-    .filter((r) => r.git && (r.git.unpushed > 0 || r.git.uncommitted > 0))
-    .map((r) => ({ name: r.name, branch: r.branch, unpushed: r.git.unpushed || 0, uncommitted: r.git.uncommitted || 0 }));
+    .filter((r) => r.git && (r.git.unpushed > 0 || r.git.uncommitted > 0 || r.git.subDrift?.length > 0))
+    .map((r) => ({
+      name: r.name, branch: r.branch, worktree: r.worktree,
+      unpushed: r.git.unpushed || 0, uncommitted: r.git.uncommitted || 0, subDrift: r.git.subDrift || [],
+    }));
+}
+
+/** Команда, которая переводит папки сабмодулей на пины текущего коммита (не трогает сам коммит). */
+export function submoduleUpdateCmd(worktree, paths) {
+  const q = (s) => `"${String(s).replace(/"/g, '')}"`;
+  return `git -C ${q(worktree)} submodule update ${(paths || []).map(q).join(' ')}`.trim();
 }

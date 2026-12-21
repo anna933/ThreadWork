@@ -1472,14 +1472,41 @@ test('pushWaits: незапушенные коммиты и правки без 
     { name: 'none', branch: 'x' },
   ];
   assert.deepEqual(pushWaits({ status: 'done', line: 'hq', repos }), [
-    { name: 'hq', branch: 'NHQ-1-hq', unpushed: 1, uncommitted: 0 },
-    { name: 'core', branch: 'NHQ-1-core', unpushed: 0, uncommitted: 2 },
+    { name: 'hq', branch: 'NHQ-1-hq', worktree: undefined, unpushed: 1, uncommitted: 0, subDrift: [] },
+    { name: 'core', branch: 'NHQ-1-core', worktree: undefined, unpushed: 0, uncommitted: 2, subDrift: [] },
   ]);
+  // только сабмодуль не на пине — карточка есть (с подсказкой), но это не правки
+  const drift = [{ path: 'master/hq.tests', pinned: 'f5ddc315', actual: 'd9160b3c' }];
+  assert.deepEqual(pushWaits({ status: 'done', line: 'hq', repos: [{ name: 'hq', branch: 'b', worktree: 'D:\\w\\hq', git: { commits: 3, unpushed: 0, uncommitted: 0, subDrift: drift } }] }),
+    [{ name: 'hq', branch: 'b', worktree: 'D:\\w\\hq', unpushed: 0, uncommitted: 0, subDrift: drift }]);
   assert.deepEqual(pushWaits({ status: 'running', line: 'hq', repos }), []);
   assert.deepEqual(pushWaits({ status: 'done', line: 'review', repos }), []);
   assert.deepEqual(pushWaits({ status: 'done', line: 'plan', repos }), []);
   assert.deepEqual(pushWaits({ status: 'done', line: 'hq', repos: [repos[1]] }), []);
   assert.deepEqual(pushWaits(null), []);
+});
+
+test('submoduleUpdateCmd: команда с путями в кавычках', async () => {
+  const { submoduleUpdateCmd } = await import('../src/mrlinks.mjs');
+  assert.equal(submoduleUpdateCmd('D:\\w\\NHQ-1\\hq', ['master/hq.tests', 'master/hq.tools']),
+    'git -C "D:\\w\\NHQ-1\\hq" submodule update "master/hq.tests" "master/hq.tools"');
+});
+
+test('parseGitStatus: сабмодуль не на пине — не правка без коммита', () => {
+  const pin = 'f5ddc315f3de4c17dc1cbb3c822a1a4d46016163';
+  const out = [
+    `1 .M SC.. 160000 160000 160000 ${pin} ${pin} master/hq.tests`,
+    `1 .M S..U 160000 160000 160000 ${pin} ${pin} master/hq.tools`,
+    `1 .M SCM. 160000 160000 160000 ${pin} ${pin} master/other`,
+    `1 M. SC.. 160000 160000 160000 ${pin} aaaa master/staged`,
+    '1 .M N... 100644 100644 100644 abc abc src/My File.cs',
+    '2 R. N... 100644 100644 100644 abc abc R100 new.cs\told.cs',
+    'u UU N... 100644 100644 100644 100644 a b c x.cs',
+    '? bin/out.dll',
+  ].join('\n');
+  assert.deepEqual(L.parseGitStatus(out), { uncommitted: 5, untracked: 2, submodules: [{ path: 'master/hq.tests', pinned: pin }] });
+  assert.deepEqual(L.parseGitStatus(''), { uncommitted: 0, untracked: 0, submodules: [] });
+  assert.deepEqual(L.parseGitStatus(`1 .M SC.U 160000 160000 160000 ${pin} ${pin} sub dir\r\n`).submodules, [{ path: 'sub dir', pinned: pin }]);
 });
 
 test('ruleScope: что разрешит правило', async () => {
