@@ -1528,19 +1528,19 @@ test('transitionFormFields: экран перехода в Code Review Level 1 (
     customfield_11015: { name: 'QA handoff confirmed', schema: { type: 'option' }, operations: ['set'], allowedValues: [opt('10536', 'All Attached'), opt('10537', 'Nothing to Attach')] },
     customfield_11224: { name: 'Confirmed Sprint', schema: { type: 'number' }, operations: ['set'] },
   };
-  const form = L.transitionFormFields(fields, 'new', { customfield_11015: { id: '10537', value: 'Nothing to Attach' } });
+  const form = L.transitionFormFields(fields, { customfield_11015: { id: '10537', value: 'Nothing to Attach' } });
+  // «Решение» подставлено «Готово», как в окне перехода Jira (NHQ-7045, NHQ-6776: resolution -> Done)
   assert.deepEqual(form.map((f) => [f.key, f.kind, f.value]), [
     ['customfield_11050', 'multi', []],
+    ['resolution', 'select', '10000'],
     ['customfield_11015', 'select', '10537'],
     ['customfield_11224', 'number', ''],
   ]);
-  // «Решение» показываем только для перехода в «Готово»
-  assert.ok(L.transitionFormFields(fields, 'done').some((f) => f.key === 'resolution' && f.required));
 
   assert.deepEqual(L.transitionFieldsPayload(form, { customfield_11050: ['10571'], customfield_11224: '12,5' }), {
-    customfield_11050: [{ id: '10571' }], customfield_11015: { id: '10537' }, customfield_11224: 12.5,
+    customfield_11050: [{ id: '10571' }], resolution: { id: '10000' }, customfield_11015: { id: '10537' }, customfield_11224: 12.5,
   });
-  assert.deepEqual(L.transitionFieldsPayload(form, { customfield_11015: '' }), {});
-  assert.deepEqual(L.transitionMissing(L.transitionFormFields(fields, 'done'), {}), ['Решение']);
-  assert.deepEqual(L.transitionMissing(L.transitionFormFields(fields, 'done'), { resolution: '10000' }), []);
+  assert.deepEqual(L.transitionFieldsPayload(form, { customfield_11015: '', resolution: '' }), {});
+  assert.deepEqual(L.transitionMissing(form, {}), []);
+  assert.deepEqual(L.transitionMissing(form, { resolution: '' }), ['Решение']);
 });

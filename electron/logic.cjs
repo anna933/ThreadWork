@@ -1159,21 +1159,22 @@ function pickInProgress(list) {
 
 /**
  * Поля экрана перехода Jira (expand=transitions.fields), которые приложение умеет показать: выпадающий список,
- * флажки, число, строка, каскадный список (только верхний уровень). «Решение» берём только для перехода в «Готово» —
- * Jira помечает его обязательным на любом экране, но для Code Review оно закрыло бы задачу. Пользователей, ссылки и
- * служебные поля не показываем: Jira оставит их текущие значения. current — текущие значения полей задачи.
+ * флажки, число, строка, каскадный список (только верхний уровень). Обязательное «Решение» без значения
+ * подставляем первым вариантом («Готово»), как окно перехода в самой Jira: у NHQ переход в Code Review Level 1
+ * всегда ставит resolution = Done, а без него валидатор отказывает с общим текстом про test data / QA handoff.
+ * Пользователей, ссылки и служебные поля не показываем: Jira оставит их текущие значения.
+ * current — текущие значения полей задачи.
  * → [{ key, name, required, kind: 'select'|'multi'|'number'|'text', options: [{ id, label }], value }]
  */
-function transitionFormFields(fields, toCategory, current = {}) {
+function transitionFormFields(fields, current = {}) {
   const out = [];
   for (const [key, f] of Object.entries(fields || {})) {
     if (!f || !(f.operations || []).includes('set')) continue;
-    if (key === 'resolution' && toCategory !== 'done') continue;
     const t = f.schema?.type, items = f.schema?.items;
     const options = (f.allowedValues || []).map((o) => ({ id: String(o.id), label: o.value ?? o.name ?? String(o.id) }));
     const cur = (current || {})[key];
     let kind = null, value = '';
-    if (['option', 'option-with-child', 'resolution', 'priority'].includes(t) && options.length) { kind = 'select'; value = cur?.id ? String(cur.id) : ''; }
+    if (['option', 'option-with-child', 'resolution', 'priority'].includes(t) && options.length) { kind = 'select'; value = cur?.id ? String(cur.id) : (key === 'resolution' && f.required ? options[0].id : ''); }
     else if (t === 'array' && items === 'option' && options.length) { kind = 'multi'; value = Array.isArray(cur) ? cur.map((o) => String(o.id)) : []; }
     else if (t === 'number') { kind = 'number'; value = cur == null ? '' : String(cur); }
     else if (t === 'string') { kind = 'text'; value = typeof cur === 'string' ? cur : ''; }

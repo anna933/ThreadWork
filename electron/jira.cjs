@@ -133,7 +133,7 @@ async function transitions(key) {
   }
   return r.transitions.map((t) => {
     const toCategory = t.to?.statusCategory?.key;
-    return { id: t.id, name: t.name, to: t.to?.name, toCategory, fields: L.transitionFormFields(t.fields, toCategory, current) };
+    return { id: t.id, name: t.name, to: t.to?.name, toCategory, fields: L.transitionFormFields(t.fields, current) };
   });
 }
 const doTransition = (key, id, fields) => request(`/rest/api/2/issue/${encodeURIComponent(key)}/transitions`, {
