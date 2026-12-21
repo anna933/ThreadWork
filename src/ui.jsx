@@ -491,7 +491,7 @@ export function PermissionAsks({ run }) {
     setBusy(a.id);
     try { await api.devPermission(run.id, a.id, decision, decision === 'deny' ? (why[a.id] || '') : '', decision === 'always' || decision === 'forever' ? rule : ''); } catch (e) { alert(e.message); } finally { setBusy(''); }
   }
-  return asks.map((a) => (
+  return asks.map((a) => (a.questions?.length ? <QuestionAsk key={a.id} run={run} a={a} /> : (
     <div key={a.id} className="msg claude">
       <div className="who">🔐 Claude просит разрешение{a.tag ? ` · ${a.tag}` : ''} — работа ждёт ответа</div>
       <div className="bubble ask perm">
@@ -523,7 +523,55 @@ export function PermissionAsks({ run }) {
         <div className="xs muted" style={{ marginTop: 6 }}>«Навсегда» записывает правило в permissions.allow файла ~/.claude/settings.json — оттуда разрешения берут агенты и обычный Claude Code. Убрать правило можно там же.</div>
       </div>
     </div>
-  ));
+  )));
+}
+
+/**
+ * Вопрос агента (AskUserQuestion): варианты кнопками с описаниями, «Другое» — свой ответ текстом, у multiSelect — несколько.
+ * «Ответить» доступна, когда отвечено на все вопросы; ответы уходят Claude как answers. «Не отвечать» — отказ с причиной.
+ */
+function QuestionAsk({ run, a }) {
+  const [sel, setSel] = React.useState({}); // вопрос → [метки]
+  const [other, setOther] = React.useState({}); // вопрос → свой текст
+  const [why, setWhy] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const toggle = (q, label) => setSel((cur) => {
+    const was = cur[q.question] || [];
+    const next = q.multiSelect ? (was.includes(label) ? was.filter((x) => x !== label) : [...was, label]) : [label];
+    return { ...cur, [q.question]: next };
+  });
+  const picks = Object.fromEntries(a.questions.map((q) => [q.question, [...(sel[q.question] || []), ...(other[q.question]?.trim() ? [other[q.question].trim()] : [])]]));
+  const ready = a.questions.every((q) => picks[q.question].length);
+  async function send(decision) {
+    setBusy(true);
+    try { await api.devPermission(run.id, a.id, decision, decision === 'deny' ? why : '', '', decision === 'answer' ? picks : null); } catch (e) { alert(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="msg claude">
+      <div className="who">❓ Claude спрашивает{a.tag ? ` · ${a.tag}` : ''} — работа ждёт ответа</div>
+      <div className="bubble ask perm">
+        {a.questions.map((q) => (
+          <div key={q.question} className="qa">
+            <div className="q">{q.header && <span className="qa-head">{q.header}</span>}{q.question}{q.multiSelect && <span className="xs muted"> · можно несколько</span>}</div>
+            <div className="qa-opts">
+              {q.options.map((o) => (
+                <button key={o.label} className={`qa-opt${(sel[q.question] || []).includes(o.label) ? ' on' : ''}`} onClick={() => toggle(q, o.label)}>
+                  <b>{o.label}</b>{o.description && <span className="xs muted">{o.description}</span>}
+                </button>
+              ))}
+            </div>
+            <input className="perm-why" placeholder="Другое — свой ответ (необязательно)" value={other[q.question] || ''}
+              onChange={(e) => { const v = e.target.value; setOther((cur) => ({ ...cur, [q.question]: v })); if (v.trim() && !q.multiSelect) setSel((cur) => ({ ...cur, [q.question]: [] })); }} />
+          </div>
+        ))}
+        <input className="perm-why" placeholder="Причина, если не отвечать (необязательно)" value={why} onChange={(e) => setWhy(e.target.value)} />
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+          <button className="small primary" disabled={busy || !ready} title={ready ? '' : 'Ответь на все вопросы'} onClick={() => send('answer')}>Ответить</button>
+          <button className="small" disabled={busy} onClick={() => send('deny')}>Не отвечать</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Нерешённые замечания ревьюеров к моим MR задачи, которые ждут моего ответа: люди, /mr-review и Duo. */

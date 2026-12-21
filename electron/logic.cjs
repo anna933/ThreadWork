@@ -1969,8 +1969,34 @@ function permissionReply(decision, input = {}, message = '') {
   return { behavior: 'deny', message: why ? `The user denied this action in ThreadWork: ${why}` : 'The user denied this action in ThreadWork.' };
 }
 
+/** AskUserQuestion: вопросы для карточки — [{ question, header, multiSelect, options: [{ label, description }] }]. */
+function askQuestions(input = {}) {
+  return (Array.isArray(input?.questions) ? input.questions : []).filter((q) => q && q.question).map((q) => ({
+    question: String(q.question),
+    header: String(q.header || ''),
+    multiSelect: !!q.multiSelect,
+    options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: String(o?.label || ''), description: String(o?.description || '') })).filter((o) => o.label),
+  }));
+}
+
+/**
+ * Ответы человека на AskUserQuestion → updatedInput для инструмента разрешений: answers по тексту вопроса
+ * (так их ждёт Claude Code), у multiSelect — метки через «, ». Хоть один вопрос без ответа — null.
+ */
+function questionInput(input = {}, picks = {}) {
+  const answers = {};
+  for (const q of askQuestions(input)) {
+    const v = picks?.[q.question];
+    const s = (Array.isArray(v) ? v : [v]).map((x) => String(x ?? '').trim()).filter(Boolean).join(', ');
+    if (!s) return null;
+    answers[q.question] = s;
+  }
+  return Object.keys(answers).length ? { ...input, answers } : null;
+}
+
 /** Что показать человеку: заголовок и подробности запроса. */
 function describePermission(toolName, input = {}) {
+  if (toolName === 'AskUserQuestion') return { title: 'Вопрос Claude', detail: askQuestions(input).map((q) => q.question).join('\n'), description: '' };
   const mcp = mcpName(toolName);
   const detail = toolName === 'Bash' ? String(input.command || '')
     : input.file_path || input.notebook_path || input.url || input.path || input.pattern
@@ -2014,7 +2040,7 @@ module.exports = {
   createKeyCache, reviewerCandidates, reviewerFieldsPayload,
   TASK_STAGES, stageOfJob, withStage, taskStages, isRateLimit,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
-  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission,
+  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission, askQuestions, questionInput,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,

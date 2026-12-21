@@ -1660,3 +1660,16 @@ test('needsMrSearch: «К выполнению» не ищем, но стату�
   assert.equal(L.needsMrSearch('In Progress', 'indeterminate'), true);
   assert.equal(L.needsMrSearch('Done', 'done'), true);
 });
+
+test('AskUserQuestion: вопросы для карточки и answers для Claude', () => {
+  const input = { questions: [
+    { question: 'Какой MR?', header: 'MR', multiSelect: false, options: [{ label: 'sctp!105', description: 'Код' }, { label: 'Оба' }] },
+    { question: 'Что проверить?', header: 'Check', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] },
+  ] };
+  const qs = L.askQuestions(input);
+  assert.deepEqual(qs.map((q) => [q.header, q.multiSelect, q.options.map((o) => o.label)]), [['MR', false, ['sctp!105', 'Оба']], ['Check', true, ['A', 'B']]]);
+  assert.equal(L.describePermission('AskUserQuestion', input).title, 'Вопрос Claude');
+  assert.deepEqual(L.questionInput(input, { 'Какой MR?': ['sctp!105'], 'Что проверить?': ['A', ' B ', ''] }).answers, { 'Какой MR?': 'sctp!105', 'Что проверить?': 'A, B' });
+  assert.equal(L.questionInput(input, { 'Какой MR?': 'свой ответ', 'Что проверить?': [] }), null);
+  assert.equal(L.questionInput({}, {}), null);
+});

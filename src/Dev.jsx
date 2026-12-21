@@ -228,7 +228,7 @@ export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
             <div key={r.id} className={`run ${sel === r.id ? 'sel' : ''} ${unread(r) ? 'unread' : ''}`} onClick={() => setSel(r.id)}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>{unread(r) && <span className="newdot" title="Новый ответ Claude — чат ещё не открыт" />}<span className="key">{r.key}</span> <span className="faint xs">{lineLabel(r)}</span></span>
-                {pendingPermissions(r).length ? <Chip tone="bad">🔐 разрешение?</Chip>
+                {pendingPermissions(r).length ? <Chip tone="bad">{pendingPermissions(r).some((a) => a.questions?.length) ? '❓ вопрос' : '🔐 разрешение?'}</Chip>
                   : r.needsAnswer ? <Chip tone="bad">❓ ждёт ответа</Chip>
                   : pendingFindings(r).length ? <Chip tone="bad">❓ замечания: решить</Chip>
                   : pendingAsks(r).length ? <Chip tone="ok">✓ апрув?</Chip>
