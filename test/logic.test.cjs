@@ -1637,3 +1637,17 @@ test('этапы чата задачи: план / разработка / рев
   assert.deepEqual(L.taskStages({ planAsk: { state: 'published' } }, []), ['план']);
   assert.deepEqual(L.taskStages({ lines: ['dev'], reviewSessions: [{ ref: 'a!1' }] }, []), ['разработка', 'ревью']);
 });
+
+test('переключалка ревьюеров: кандидаты с доски и тело PUT', () => {
+  const issues = [
+    { assignee: 'Bob', assigneeId: 'b', reviewers: { l1: 'Ann', l1Id: 'a', l2: '', l2Id: undefined } },
+    { assignee: 'Ann', assigneeId: 'a', reviewers: { l1: 'Cid', l1Id: 'c', l2: 'Bob', l2Id: 'b' } },
+    { assignee: '', reviewers: {} },
+  ];
+  assert.deepEqual(L.reviewerCandidates(issues), [{ id: 'a', name: 'Ann' }, { id: 'b', name: 'Bob' }, { id: 'c', name: 'Cid' }]);
+  assert.deepEqual(L.reviewerCandidates(), []);
+  const f = ['customfield_10557', 'customfield_10558'];
+  assert.deepEqual(L.reviewerFieldsPayload(f, { l1: 'a', l2: '' }), { customfield_10557: { accountId: 'a' }, customfield_10558: null });
+  assert.deepEqual(L.reviewerFieldsPayload(f, { l2: 'b' }), { customfield_10558: { accountId: 'b' } });
+  assert.deepEqual(L.reviewerFieldsPayload([], { l1: 'a' }), {});
+});

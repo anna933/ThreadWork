@@ -198,4 +198,24 @@ function updateComment(key, id, body) {
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(id)}`, { method: 'PUT', body: { body } });
 }
 
-module.exports = { addComment, updateComment, projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };
+/** Сменить ревьюеров L1/L2 (поля проекта из настроек). picks: { l1, l2 } — accountId, '' — снять, undefined — не трогать. */
+function setReviewers(key, picks) {
+  const L = require('./logic.cjs');
+  const project = key.split('-')[0];
+  const fieldIds = store.getSettings().jira.reviewerFields?.[project];
+  if (!fieldIds?.length) throw new Error(`Для проекта ${project} не заданы поля ревьюеров`);
+  const fields = L.reviewerFieldsPayload(fieldIds, picks);
+  if (!Object.keys(fields).length) return Promise.resolve(null);
+  return request(`/rest/api/2/issue/${encodeURIComponent(key)}`, { method: 'PUT', body: { fields } });
+}
+
+/** Поиск людей Jira по имени/почте → [{ id, name }] (только активные пользователи, без ботов и приложений). */
+async function searchUsers(query) {
+  const q = String(query || '').trim();
+  if (q.length < 2) return [];
+  const r = await request(`/rest/api/3/user/search?${new URLSearchParams({ query: q, maxResults: 20 })}`);
+  return (r || []).filter((u) => u.active !== false && (!u.accountType || u.accountType === 'atlassian'))
+    .map((u) => ({ id: u.accountId, name: u.displayName }));
+}
+
+module.exports = { setReviewers, searchUsers, addComment, updateComment, projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };

@@ -94,7 +94,7 @@ async function loadBoard(agentSecondsByKey = {}) {
       key: it.key, summary: f.summary, url: `${s.jira.baseUrl}/browse/${it.key}`,
       status: f.status?.name, statusId: f.status?.id, statusCategory: f.status?.statusCategory?.key,
       type: f.issuetype?.name, priority: f.priority?.name,
-      assignee: personName(f.assignee), assignedToMe,
+      assignee: personName(f.assignee), assigneeId: f.assignee?.accountId, assignedToMe,
       reviewers: { ...rv, meL1: rv.l1Id === ctx.jiraMe, meL2: rv.l2Id === ctx.jiraMe },
       level,
       time: L.timeProgress(f.timetracking, agentSecondsByKey[it.key] || 0),
@@ -111,7 +111,7 @@ async function loadBoard(agentSecondsByKey = {}) {
     overEstimate: mine.filter((i) => i.time.over && i.statusCategory !== 'done').length,
     conflicts: issues.flatMap((i) => i.mrs).filter((m) => m.mine && m.blockers.some((b) => b.code === 'conflict')).length,
   };
-  lastBoard = { board: jb.board, sprint: jb.sprint, columns: jb.columns, issues, summary, me: { gitlab: ctx.me }, loadedAt: Date.now() };
+  lastBoard = { board: jb.board, sprint: jb.sprint, columns: jb.columns, issues, summary, people: L.reviewerCandidates(issues), me: { gitlab: ctx.me }, loadedAt: Date.now() };
   return lastBoard;
 }
 

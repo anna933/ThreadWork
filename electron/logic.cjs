@@ -1970,8 +1970,38 @@ function describePermission(toolName, input = {}) {
   return { title, detail: clip(detail, 4000), description: input.description ? clip(input.description, 300) : '' };
 }
 
+/**
+ * Кандидаты в ревьюеры для переключалки: люди, которые уже встречаются на доске (исполнители и ревьюеры L1/L2),
+ * без повторов, по имени. issues — задачи доски ({ assignee, assigneeId, reviewers: { l1, l1Id, l2, l2Id } }).
+ */
+function reviewerCandidates(issues = []) {
+  const byId = new Map();
+  const add = (id, name) => { if (id && name && !byId.has(id)) byId.set(id, { id, name }); };
+  for (const i of issues) {
+    add(i.assigneeId, i.assignee);
+    add(i.reviewers?.l1Id, i.reviewers?.l1);
+    add(i.reviewers?.l2Id, i.reviewers?.l2);
+  }
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Тело fields для PUT задачи при смене ревьюеров. fieldIds — [поле L1, поле L2] проекта; picks — { l1, l2 }:
+ * accountId, '' (снять ревьюера) или undefined (не трогать уровень).
+ */
+function reviewerFieldsPayload(fieldIds = [], picks = {}) {
+  const body = {};
+  ['l1', 'l2'].forEach((lvl, n) => {
+    const f = fieldIds[n];
+    const v = picks[lvl];
+    if (!f || v === undefined) return;
+    body[f] = v ? { accountId: String(v) } : null;
+  });
+  return body;
+}
+
 module.exports = {
-  createKeyCache,
+  createKeyCache, reviewerCandidates, reviewerFieldsPayload,
   TASK_STAGES, stageOfJob, withStage, taskStages, isRateLimit,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
   PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission,

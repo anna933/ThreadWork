@@ -37,7 +37,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
 
   if (state.error && !state.data) return <div className="scroll"><div className="err">{state.error}</div></div>;
   if (!state.data) return <div className="empty">Загружаю доску…</div>;
-  const { columns, issues, summary } = state.data;
+  const { columns, issues, summary, people = [] } = state.data;
 
   const visible = issues.filter((i) => {
     if (onlyMine && !i.assignedToMe) return false;
@@ -92,7 +92,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
         </div>
       </div>
       {selIssue && (
-        <IssuePanel i={selIssue} runs={runsByKey[selIssue.key] || []}
+        <IssuePanel i={selIssue} people={people} runs={runsByKey[selIssue.key] || []}
           onClose={() => setSel(null)} onStart={() => setStartFor(selIssue)} go={go} />
       )}
       {startFor && <StartDialog issue={startFor} settings={settings} planRun={taskRunOf(runsByKey[startFor.key])} onClose={() => setStartFor(null)} go={go} />}
@@ -332,11 +332,63 @@ function TransitionForm({ pick, setPick, busy, onSubmit }) {
   );
 }
 
-function IssuePanel({ i, runs, onClose, onStart, go }) {
+/** Переключалка ревьюеров L1/L2: люди с доски + поиск по Jira; пишет в поля ревьюеров задачи. */
+function ReviewersEditor({ i, people, onDone }) {
+  const [l1, setL1] = useState(i.reviewers.l1Id || '');
+  const [l2, setL2] = useState(i.reviewers.l2Id || '');
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (q.trim().length < 2) { setFound([]); return; }
+    const t = setTimeout(() => api.searchUsers(q).then(setFound).catch(() => setFound([])), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  // текущие ревьюеры и найденные — в списке, даже если их нет на доске
+  const list = useMemo(() => {
+    const m = new Map(people.map((p) => [p.id, p]));
+    if (i.reviewers.l1Id) m.set(i.reviewers.l1Id, { id: i.reviewers.l1Id, name: i.reviewers.l1 });
+    if (i.reviewers.l2Id) m.set(i.reviewers.l2Id, { id: i.reviewers.l2Id, name: i.reviewers.l2 });
+    found.forEach((p) => m.set(p.id, p));
+    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [people, found, i.reviewers]);
+  async function save() {
+    const picks = {};
+    if (l1 !== (i.reviewers.l1Id || '')) picks.l1 = l1;
+    if (l2 !== (i.reviewers.l2Id || '')) picks.l2 = l2;
+    if (!Object.keys(picks).length) { onDone(); return; }
+    setBusy(true);
+    try { await api.setReviewers(i.key, picks); onDone(); } catch (e) { alert(e.message); } finally { setBusy(false); }
+  }
+  const sel = (v, set) => (
+    <select value={v} disabled={busy} onChange={(e) => set(e.target.value)}>
+      <option value="">— нет —</option>
+      {list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>
+  );
+  return (
+    <div className="section" style={{ gridColumn: '1 / -1' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+        <span>L1</span>{sel(l1, setL1)}<span>L2</span>{sel(l2, setL2)}
+      </div>
+      <div style={{ marginBottom: 6 }}>
+        <input value={q} disabled={busy} placeholder="Найти в Jira: имя или почта" onChange={(e) => setQ(e.target.value)} />
+        {q.trim().length >= 2 && <span className="muted"> {found.length ? `найдено: ${found.length}, выберите в списке` : 'никого'}</span>}
+      </div>
+      <span style={{ display: 'inline-flex', gap: 6 }}>
+        <button className="small" disabled={busy} onClick={save}>Сохранить</button>
+        <button className="small" disabled={busy} onClick={onDone}>Отмена</button>
+      </span>
+    </div>
+  );
+}
+
+function IssuePanel({ i, people = [], runs, onClose, onStart, go }) {
+  const [editRv, setEditRv] = useState(false);
   const [trans, setTrans] = useState(null);
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState(null); // переход с экраном полей: { t, values }
-  useEffect(() => { setTrans(null); setPick(null); }, [i.key]);
+  useEffect(() => { setTrans(null); setPick(null); setEditRv(false); }, [i.key]);
 
   async function loadTransitions() {
     try { setTrans(await api.transitions(i.key)); } catch (e) { alert(e.message); }
@@ -375,7 +427,10 @@ function IssuePanel({ i, runs, onClose, onStart, go }) {
         {pick && <TransitionForm pick={pick} setPick={setPick} busy={busy} onSubmit={() => doTransition(pick.t, pick.values)} />}
         <span className="muted">Исполнитель</span><span>{i.assignee || '—'}</span>
         <span className="muted">Ревьюеры</span>
-        <span>L1: {i.reviewers.l1 || '—'}{i.reviewers.meL1 ? ' (я)' : ''} · L2: {i.reviewers.l2 || '—'}{i.reviewers.meL2 ? ' (я)' : ''}</span>
+        <span>L1: {i.reviewers.l1 || '—'}{i.reviewers.meL1 ? ' (я)' : ''} · L2: {i.reviewers.l2 || '—'}{i.reviewers.meL2 ? ' (я)' : ''}
+          {!editRv && <>{' '}<button className="link small" onClick={() => setEditRv(true)}>сменить</button></>}
+        </span>
+        {editRv && <ReviewersEditor i={i} people={people} onDone={() => setEditRv(false)} />}
       </div>
       {(i.hints.length > 0 || reviewFindings(i).total > 0) && (
         <div>

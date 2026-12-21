@@ -308,6 +308,13 @@ function registerIpc() {
     refreshBoard();
     return true;
   });
+  handle('issue:setReviewers', async (key, picks) => {
+    await jira.setReviewers(key, picks || {});
+    refreshBoard();
+    refreshReviews();
+    return true;
+  });
+  handle('jira:searchUsers', (query) => jira.searchUsers(query));
   handle('issue:worklog', async (key, text, comment, activity, activityLabel) => {
     const sec = parseDuration(text);
     if (!sec) throw new Error('Не понял время: введите, например, 1h 30m или 2ч');

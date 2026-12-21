@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('api', {
   transitions: call('issue:transitions'),
   transition: call('issue:transition'),
   worklog: call('issue:worklog'),
+  setReviewers: call('issue:setReviewers'),
+  searchUsers: call('jira:searchUsers'),
   devList: call('dev:list'),
   devLog: call('dev:log'),
   devStartTask: call('dev:startTask'),
