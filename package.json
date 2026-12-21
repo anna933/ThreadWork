@@ -1,7 +1,7 @@
 {
   "name": "threadwork",
   "productName": "ThreadWork",
-  "version": "0.1.58",
+  "version": "0.1.59",
   "description": "ThreadWork",
   "main": "electron/main.cjs",
   "private": true,
