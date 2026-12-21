@@ -1660,3 +1660,11 @@ test('needsMrSearch: «К выполнению» не ищем, но стату�
   assert.equal(L.needsMrSearch('In Progress', 'indeterminate'), true);
   assert.equal(L.needsMrSearch('Done', 'done'), true);
 });
+
+test('jiraMonoToMd: {{x}} из Jira wiki → `x`, блоки кода не трогает', async () => {
+  const { jiraMonoToMd } = await import('../src/md.mjs');
+  assert.equal(jiraMonoToMd('- Обновить {{Clients/Hqpd.Client}} в {{main}}'), '- Обновить `Clients/Hqpd.Client` в `main`');
+  assert.equal(jiraMonoToMd('{{DateField = ReportDate}}'), '`DateField = ReportDate`');
+  assert.equal(jiraMonoToMd('```js\nstyle={{ a: 1 }}\n```'), '```js\nstyle={{ a: 1 }}\n```');
+  assert.equal(jiraMonoToMd('нет разметки'), 'нет разметки');
+});

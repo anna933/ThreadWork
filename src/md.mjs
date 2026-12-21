@@ -26,3 +26,10 @@ export function mdBlocks(text) {
   if (code) out.push({ type: 'code', lang: code.lang, text: code.lines.join('\n') });
   return out;
 }
+
+/** Моноширинный текст Jira wiki {{x}} → markdown `x` (вне блоков кода). Пересказ задачи часто копирует разметку описания. */
+export function jiraMonoToMd(text) {
+  return mdBlocks(text).map((b) => (b.type === 'code'
+    ? '```' + b.lang + '\n' + b.text + '\n```'
+    : b.text.replace(/\{\{([^{}\n`]+?)\}\}/g, (_, x) => '`' + x + '`'))).join('\n');
+}
