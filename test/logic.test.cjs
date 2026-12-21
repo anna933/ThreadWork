@@ -1517,3 +1517,30 @@ test('ruleScope: что разрешит правило', async () => {
   assert.equal(ruleScope('Bash(git * --force)'), 'вызовы Bash по шаблону «git * --force»');
   assert.equal(ruleScope('mcp__srv__send'), 'любые вызовы инструмента mcp__srv__send');
 });
+
+test('transitionFormFields: экран перехода в Code Review Level 1 (NHQ-6800)', () => {
+  const opt = (id, value) => ({ id, value });
+  const fields = {
+    customfield_10325: { name: 'Remaining Estimate', schema: { type: 'any' }, operations: ['set'] },
+    customfield_10557: { name: 'L1 MR Reviewer', schema: { type: 'user' }, operations: ['set'] },
+    customfield_11050: { name: 'QA handoff confirmed checkboxes', schema: { type: 'array', items: 'option' }, operations: ['add', 'set', 'remove'], allowedValues: [opt('10570', 'JOB: name'), opt('10571', 'JOB: service')] },
+    resolution: { name: 'Решение', required: true, schema: { type: 'resolution' }, operations: ['set'], allowedValues: [{ id: '10000', name: 'Готово' }] },
+    customfield_11015: { name: 'QA handoff confirmed', schema: { type: 'option' }, operations: ['set'], allowedValues: [opt('10536', 'All Attached'), opt('10537', 'Nothing to Attach')] },
+    customfield_11224: { name: 'Confirmed Sprint', schema: { type: 'number' }, operations: ['set'] },
+  };
+  const form = L.transitionFormFields(fields, 'new', { customfield_11015: { id: '10537', value: 'Nothing to Attach' } });
+  assert.deepEqual(form.map((f) => [f.key, f.kind, f.value]), [
+    ['customfield_11050', 'multi', []],
+    ['customfield_11015', 'select', '10537'],
+    ['customfield_11224', 'number', ''],
+  ]);
+  // «Решение» показываем только для перехода в «Готово»
+  assert.ok(L.transitionFormFields(fields, 'done').some((f) => f.key === 'resolution' && f.required));
+
+  assert.deepEqual(L.transitionFieldsPayload(form, { customfield_11050: ['10571'], customfield_11224: '12,5' }), {
+    customfield_11050: [{ id: '10571' }], customfield_11015: { id: '10537' }, customfield_11224: 12.5,
+  });
+  assert.deepEqual(L.transitionFieldsPayload(form, { customfield_11015: '' }), {});
+  assert.deepEqual(L.transitionMissing(L.transitionFormFields(fields, 'done'), {}), ['Решение']);
+  assert.deepEqual(L.transitionMissing(L.transitionFormFields(fields, 'done'), { resolution: '10000' }), []);
+});

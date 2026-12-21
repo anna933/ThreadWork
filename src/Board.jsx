@@ -286,17 +286,70 @@ async function resolveConflict(m, i, go) {
   } catch (e) { alert(e.message); }
 }
 
+/** Поля экрана перехода Jira: те же, что Jira спрашивает в своём окне перехода. */
+function TransitionForm({ pick, setPick, busy, onSubmit }) {
+  const { t, values } = pick;
+  const val = (f) => values[f.key] ?? f.value;
+  const set = (k, v) => setPick({ t, values: { ...values, [k]: v } });
+  return (
+    <div className="section" style={{ gridColumn: '1 / -1' }}>
+      <div className="muted" style={{ marginBottom: 6 }}>{t.name}{t.to && t.to !== t.name ? ` → ${t.to}` : ''}: поля перехода</div>
+      {t.fields.map((f) => (
+        <div key={f.key} style={{ marginBottom: 6 }}>
+          <span>{f.name}{f.required ? ' *' : ''}</span>{' '}
+          {f.kind === 'select' && (
+            <select value={val(f)} disabled={busy} onChange={(e) => set(f.key, e.target.value)}>
+              <option value="">—</option>
+              {f.options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+            </select>
+          )}
+          {f.kind === 'multi' && (
+            <span style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px', marginTop: 2 }}>
+              {f.options.map((o) => {
+                const cur = val(f) || [];
+                const on = cur.includes(o.id);
+                return (
+                  <label key={o.id} style={{ whiteSpace: 'nowrap' }}>
+                    <input type="checkbox" checked={on} disabled={busy}
+                      onChange={() => set(f.key, on ? cur.filter((x) => x !== o.id) : [...cur, o.id])} /> {o.label}
+                  </label>
+                );
+              })}
+            </span>
+          )}
+          {(f.kind === 'text' || f.kind === 'number') && (
+            <input value={val(f)} disabled={busy} inputMode={f.kind === 'number' ? 'decimal' : undefined}
+              onChange={(e) => set(f.key, e.target.value)} />
+          )}
+        </div>
+      ))}
+      <span style={{ display: 'inline-flex', gap: 6 }}>
+        <button className="small" disabled={busy} onClick={onSubmit}>Перевести</button>
+        <button className="small" disabled={busy} onClick={() => setPick(null)}>Отмена</button>
+      </span>
+    </div>
+  );
+}
+
 function IssuePanel({ i, runs, onClose, onStart, go }) {
   const [trans, setTrans] = useState(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setTrans(null); }, [i.key]);
+  const [pick, setPick] = useState(null); // переход с экраном полей: { t, values }
+  useEffect(() => { setTrans(null); setPick(null); }, [i.key]);
 
   async function loadTransitions() {
     try { setTrans(await api.transitions(i.key)); } catch (e) { alert(e.message); }
   }
-  async function doTransition(id) {
+  function chooseTransition(id) {
+    const t = trans.find((x) => x.id === id);
+    if (!t) return;
+    if (t.fields?.length) setPick({ t, values: {} });
+    else doTransition(t);
+  }
+  async function doTransition(t, values = {}) {
     setBusy(true);
-    try { await api.transition(i.key, id); setTrans(null); } catch (e) { alert(e.message); } finally { setBusy(false); }
+    try { await api.transition(i.key, t.id, t.fields || [], values); setTrans(null); setPick(null); }
+    catch (e) { alert(e.message); } finally { setBusy(false); }
   }
 
   return (
@@ -311,13 +364,14 @@ function IssuePanel({ i, runs, onClose, onStart, go }) {
         <span>
           {i.status}{' '}
           {!trans && <button className="link small" onClick={loadTransitions}>сменить</button>}
-          {trans && (
-            <select disabled={busy} defaultValue="" onChange={(e) => e.target.value && doTransition(e.target.value)}>
+          {trans && !pick && (
+            <select disabled={busy} defaultValue="" onChange={(e) => e.target.value && chooseTransition(e.target.value)}>
               <option value="">— перевести в —</option>
               {trans.map((t) => <option key={t.id} value={t.id}>{t.name}{t.to && t.to !== t.name ? ` → ${t.to}` : ''}</option>)}
             </select>
           )}
         </span>
+        {pick && <TransitionForm pick={pick} setPick={setPick} busy={busy} onSubmit={() => doTransition(pick.t, pick.values)} />}
         <span className="muted">Исполнитель</span><span>{i.assignee || '—'}</span>
         <span className="muted">Ревьюеры</span>
         <span>L1: {i.reviewers.l1 || '—'}{i.reviewers.meL1 ? ' (я)' : ''} · L2: {i.reviewers.l2 || '—'}{i.reviewers.meL2 ? ' (я)' : ''}</span>

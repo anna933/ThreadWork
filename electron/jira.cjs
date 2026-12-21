@@ -119,8 +119,26 @@ async function getIssue(key) {
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}?${q}`);
 }
 
-const transitions = (key) => request(`/rest/api/2/issue/${encodeURIComponent(key)}/transitions`).then((r) => r.transitions.map((t) => ({ id: t.id, name: t.name, to: t.to?.name, toCategory: t.to?.statusCategory?.key })));
-const doTransition = (key, id) => request(`/rest/api/2/issue/${encodeURIComponent(key)}/transitions`, { method: 'POST', body: { transition: { id } } });
+/**
+ * Переходы задачи с полями их экранов (как форма перехода в самой Jira). У каждого fields — поля, которые
+ * приложение умеет показать, с текущими значениями задачи (transitionFormFields).
+ */
+async function transitions(key) {
+  const L = require('./logic.cjs');
+  const r = await request(`/rest/api/2/issue/${encodeURIComponent(key)}/transitions?expand=transitions.fields`);
+  const keys = [...new Set(r.transitions.flatMap((t) => Object.keys(t.fields || {})))];
+  let current = {};
+  if (keys.length) {
+    try { current = (await request(`/rest/api/2/issue/${encodeURIComponent(key)}?${new URLSearchParams({ fields: keys.join(',') })}`)).fields || {}; } catch { /* без текущих значений */ }
+  }
+  return r.transitions.map((t) => {
+    const toCategory = t.to?.statusCategory?.key;
+    return { id: t.id, name: t.name, to: t.to?.name, toCategory, fields: L.transitionFormFields(t.fields, toCategory, current) };
+  });
+}
+const doTransition = (key, id, fields) => request(`/rest/api/2/issue/${encodeURIComponent(key)}/transitions`, {
+  method: 'POST', body: { transition: { id }, ...(fields && Object.keys(fields).length ? { fields } : {}) },
+});
 
 /**
  * Перевести задачу в «В работе» (у NHQ переход называется «Ход запуска»). Ищем по целевому статусу,

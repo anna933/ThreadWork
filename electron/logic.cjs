@@ -1158,6 +1158,54 @@ function pickInProgress(list) {
 }
 
 /**
+ * Поля экрана перехода Jira (expand=transitions.fields), которые приложение умеет показать: выпадающий список,
+ * флажки, число, строка, каскадный список (только верхний уровень). «Решение» берём только для перехода в «Готово» —
+ * Jira помечает его обязательным на любом экране, но для Code Review оно закрыло бы задачу. Пользователей, ссылки и
+ * служебные поля не показываем: Jira оставит их текущие значения. current — текущие значения полей задачи.
+ * → [{ key, name, required, kind: 'select'|'multi'|'number'|'text', options: [{ id, label }], value }]
+ */
+function transitionFormFields(fields, toCategory, current = {}) {
+  const out = [];
+  for (const [key, f] of Object.entries(fields || {})) {
+    if (!f || !(f.operations || []).includes('set')) continue;
+    if (key === 'resolution' && toCategory !== 'done') continue;
+    const t = f.schema?.type, items = f.schema?.items;
+    const options = (f.allowedValues || []).map((o) => ({ id: String(o.id), label: o.value ?? o.name ?? String(o.id) }));
+    const cur = (current || {})[key];
+    let kind = null, value = '';
+    if (['option', 'option-with-child', 'resolution', 'priority'].includes(t) && options.length) { kind = 'select'; value = cur?.id ? String(cur.id) : ''; }
+    else if (t === 'array' && items === 'option' && options.length) { kind = 'multi'; value = Array.isArray(cur) ? cur.map((o) => String(o.id)) : []; }
+    else if (t === 'number') { kind = 'number'; value = cur == null ? '' : String(cur); }
+    else if (t === 'string') { kind = 'text'; value = typeof cur === 'string' ? cur : ''; }
+    if (!kind) continue;
+    out.push({ key, name: f.name || key, required: !!f.required, kind, options, value });
+  }
+  return out;
+}
+
+/** Тело fields для POST /transitions из формы: пустые поля не шлём, чтобы не стирать значения в Jira. */
+function transitionFieldsPayload(form, values = {}) {
+  const body = {};
+  for (const f of form || []) {
+    const v = values[f.key] ?? f.value;
+    if (f.kind === 'multi') { if (Array.isArray(v) && v.length) body[f.key] = v.map((id) => ({ id: String(id) })); continue; }
+    if (v === '' || v == null) continue;
+    if (f.kind === 'select') body[f.key] = { id: String(v) };
+    else if (f.kind === 'number') { const n = Number(String(v).replace(',', '.')); if (Number.isFinite(n)) body[f.key] = n; }
+    else body[f.key] = String(v);
+  }
+  return body;
+}
+
+/** Обязательные поля формы перехода, которые не заполнены. → [name] */
+function transitionMissing(form, values = {}) {
+  return (form || []).filter((f) => f.required).filter((f) => {
+    const v = values[f.key] ?? f.value;
+    return f.kind === 'multi' ? !(Array.isArray(v) && v.length) : (v === '' || v == null);
+  }).map((f) => f.name);
+}
+
+/**
  * Почему по задаче нельзя начать новую разработку: по одной из линий (hq/dev) Claude уже работает, в очереди
  * или ждёт ответа. Запуски плана и ревью не мешают. runs — запуски задачи. → текст причины или null.
  */
@@ -1767,6 +1815,6 @@ module.exports = {
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
-  pickInProgress, devBusy, NO_DEPLOY, parseComponents, planComponents,
+  pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };

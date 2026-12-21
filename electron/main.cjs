@@ -300,7 +300,14 @@ function registerIpc() {
 
   handle('issue:summary', (key, lang, force) => summary.summarize(key, lang, force));
   handle('issue:transitions', (key) => jira.transitions(key));
-  handle('issue:transition', async (key, id) => { await jira.doTransition(key, id); refreshBoard(); return true; });
+  handle('issue:transition', async (key, id, form = [], values = {}) => {
+    const logic = require('./logic.cjs');
+    const missing = logic.transitionMissing(form, values);
+    if (missing.length) throw new Error('Заполните: ' + missing.join(', '));
+    await jira.doTransition(key, id, logic.transitionFieldsPayload(form, values));
+    refreshBoard();
+    return true;
+  });
   handle('issue:worklog', async (key, text, comment, activity, activityLabel) => {
     const sec = parseDuration(text);
     if (!sec) throw new Error('Не понял время: введите, например, 1h 30m или 2ч');
