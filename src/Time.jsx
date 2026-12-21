@@ -33,6 +33,27 @@ function KindSelect({ value, onChange }) {
     </select>
   );
 }
+/**
+ * Вид работы для моего времени (строка «Залогировать» в карточке): значения атрибута Tempo кроме «Claude AI …».
+ * Пусто — Tempo не настроен или других видов нет: тогда ворклог уходит в Jira без вида. Выбор запоминается.
+ */
+export function MyKindSelect({ value, onChange }) {
+  const mine = useKinds().filter((k) => k.activity.startsWith('attr:'));
+  useEffect(() => {
+    if (mine.length && !mine.some((k) => k.activity === value)) {
+      const saved = localStorage.getItem('myWorkKind');
+      onChange((mine.find((k) => k.activity === saved) || mine[0]).activity);
+    }
+  }, [mine.length, value]);
+  if (!mine.length) return null;
+  return (
+    <select title="Вид работы в Tempo" value={value} onChange={(e) => { localStorage.setItem('myWorkKind', e.target.value); onChange(e.target.value); }}>
+      {mine.map((k) => <option key={k.activity} value={k.activity}>{k.label}</option>)}
+    </select>
+  );
+}
+export const kindLabel = (k) => label(k);
+const isClaudeKind = (k) => CLAUDE_KINDS.some((x) => x.activity === k);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60 ? `${m % 60} мин` : ''}`.trim() : `${m} мин`);
 
@@ -71,7 +92,8 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
   if (!data) return null;
 
   const pending = data.pending.filter((p) => p.key === issueKey && p.ms >= 30000);
-  const logged = data.logged.filter((l) => l.key === issueKey);
+  // «уже списано» — только время Claude; моё время с другим видом работы сюда не входит
+  const logged = data.logged.filter((l) => l.key === issueKey && isClaudeKind(l.activity));
   const minOf = (p) => mins[p.id] ?? String(minutesUp(p.ms));
 
   async function send(items) {

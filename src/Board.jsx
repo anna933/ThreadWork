@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import PlanModal from './Plan.jsx';
 import { issueSearchText, matchesQuery } from './search.mjs';
-import { ClaudeTimeBox } from './Time.jsx';
+import { ClaudeTimeBox, MyKindSelect, kindLabel } from './Time.jsx';
 import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd, CopyBtn, mdPlainAll } from './ui.jsx';
 
 const SEV_ORDER = ['critical', 'major', 'minor', 'trivial'];
@@ -426,9 +426,13 @@ function TimeBlock({ i }) {
   const [val, setVal] = useState('');
   const [comment, setComment] = useState('');
   const [msg, setMsg] = useState('');
+  const [kind, setKind] = useState(''); // вид работы Tempo; пусто — Tempo без других видов, ворклог в Jira
+  const [busy, setBusy] = useState(false);
   useEffect(() => { setVal(''); setComment(''); setMsg(''); }, [i.key]);
   async function log() {
-    try { setMsg(await api.worklog(i.key, val, comment)); setVal(''); setComment(''); } catch (e) { setMsg(e.message); }
+    setBusy(true);
+    try { setMsg(await api.worklog(i.key, val, comment, kind || undefined, kind ? kindLabel(kind) : undefined)); setVal(''); setComment(''); }
+    catch (e) { setMsg(e.message); } finally { setBusy(false); }
   }
   return (
     <div className="section">
@@ -441,8 +445,9 @@ function TimeBlock({ i }) {
       {t.claudeSeconds > 0 && <div className="muted xs">из них агент Claude работал {fmtDur(t.claudeSeconds)}</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <input style={{ width: 90 }} placeholder="1h 30m" value={val} onChange={(e) => setVal(e.target.value)} />
-        <input style={{ flex: 1 }} placeholder="Что сделано (моё время)" value={comment} onChange={(e) => setComment(e.target.value)} />
-        <button className="small" onClick={log} disabled={!val}>Залогировать</button>
+        <MyKindSelect value={kind} onChange={setKind} />
+        <input style={{ flex: 1, minWidth: 0 }} placeholder="Что сделано (моё время)" value={comment} onChange={(e) => setComment(e.target.value)} />
+        <button className="small" onClick={log} disabled={!val || busy}>{busy ? 'Логирую…' : 'Залогировать'}</button>
       </div>
       {msg && <div className="xs muted" style={{ marginTop: 4 }}>{msg}</div>}
       <ClaudeTimeBox issueKey={i.key} agentSeconds={t.claudeSeconds} />

@@ -265,7 +265,7 @@ function registerIpc() {
   });
   handle('time:kinds', () => tempo.activities());
   handle('time:remove', (ids) => { timelog.remove(ids || []); return timelog.list(); });
-  handle('time:log', async (items) => {
+  async function logTime(items) {
     const me = await jira.myself();
     const ids = {};
     const done = [];
@@ -289,7 +289,8 @@ function registerIpc() {
     }
     if (done.length) refreshBoard();
     return { done, errors, list: timelog.list() };
-  });
+  }
+  handle('time:log', logTime);
 
   handle('refresh', async (what) => {
     if (!what || what === 'board') await refreshBoard();
@@ -300,9 +301,15 @@ function registerIpc() {
   handle('issue:summary', (key, lang, force) => summary.summarize(key, lang, force));
   handle('issue:transitions', (key) => jira.transitions(key));
   handle('issue:transition', async (key, id) => { await jira.doTransition(key, id); refreshBoard(); return true; });
-  handle('issue:worklog', async (key, text, comment) => {
+  handle('issue:worklog', async (key, text, comment, activity, activityLabel) => {
     const sec = parseDuration(text);
     if (!sec) throw new Error('Не понял время: введите, например, 1h 30m или 2ч');
+    // с видом работы — в Tempo с атрибутом (как ручное списание); без него — обычный ворклог Jira
+    if (activity) {
+      const r = await logTime([{ key, date: localDate(Date.now()), activity, activityLabel: activityLabel || '', minutes: Math.max(1, Math.round(sec / 60)), description: comment || '' }]);
+      if (r.errors.length) throw new Error(r.errors.map((e) => e.replace(/^[A-Z0-9]+-\d+: /, '')).join('; '));
+      return `Списано в Tempo ${fmtDuration(sec)}${activityLabel ? ` · ${activityLabel}` : ''}${/дописано/.test(r.done[0] || '') ? ' (дописано к записи за сегодня)' : ''}`;
+    }
     await jira.addWorklog(key, sec, comment);
     refreshBoard();
     return `Залогировано ${fmtDuration(sec)}`;
