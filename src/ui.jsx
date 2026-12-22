@@ -535,11 +535,15 @@ function QuestionAsk({ run, a }) {
   const [other, setOther] = React.useState({}); // вопрос → свой текст
   const [why, setWhy] = React.useState('');
   const [busy, setBusy] = React.useState(false);
-  const toggle = (q, label) => setSel((cur) => {
-    const was = cur[q.question] || [];
-    const next = q.multiSelect ? (was.includes(label) ? was.filter((x) => x !== label) : [...was, label]) : [label];
-    return { ...cur, [q.question]: next };
-  });
+  const toggle = (q, label) => {
+    // один ответ: вариант заменяет текст «Другое», иначе Claude получит оба
+    if (!q.multiSelect) setOther((cur) => ({ ...cur, [q.question]: '' }));
+    setSel((cur) => {
+      const was = cur[q.question] || [];
+      const next = q.multiSelect ? (was.includes(label) ? was.filter((x) => x !== label) : [...was, label]) : [label];
+      return { ...cur, [q.question]: next };
+    });
+  };
   const picks = Object.fromEntries(a.questions.map((q) => [q.question, [...(sel[q.question] || []), ...(other[q.question]?.trim() ? [other[q.question].trim()] : [])]]));
   const ready = a.questions.every((q) => picks[q.question].length);
   async function send(decision) {
