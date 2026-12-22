@@ -168,10 +168,10 @@ export function ClaudeTimeBox({ issueKey, agentSeconds = 0 }) {
  * и добивка недостающего обычными записями (без атрибута Claude) на мои задачи дня — в пределах их оценки.
  */
 function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
-  const dates = [...new Set([today(), ...(initialDate ? [initialDate] : []), ...pending.map((p) => p.date)])].sort().reverse();
-  const [date, setDate] = useState(initialDate || (dates.includes(today()) ? today() : dates[0]));
+  const [date, setDate] = useState(initialDate || today());
   useEffect(() => { if (initialDate) setDate(initialDate); }, [initialDate]);
-  const [info, setInfo] = useState(null);
+  const [loaded, setInfo] = useState(null);
+  const info = loaded?.date === date ? loaded : null; // дату сменили, пока шёл расчёт, — ответ за старый день не показываем
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [edits, setEdits] = useState({}); // key → { on, minutes }
@@ -210,10 +210,9 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
     <div className="dayfill">
       <h4 style={{ margin: '0 0 6px' }}>День до нормы</h4>
       <div className="manualrow small">
-        <select value={date} onChange={(e) => setDate(e.target.value)}>
-          {dates.map((d) => <option key={d} value={d}>{d}{d === today() ? ' (сегодня)' : ''}</option>)}
-        </select>
-        <button className="small" disabled={loading} onClick={load}>{loading ? 'Считаю…' : info ? 'Пересчитать' : 'Рассчитать'}</button>
+        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        {date === today() && <span className="muted">сегодня</span>}
+        <button className="small" disabled={loading || !date} onClick={load}>{loading ? 'Считаю…' : info ? 'Пересчитать' : 'Рассчитать'}</button>
         <span className="xs muted">недостающее до нормы — записями выбранного вида работы (не «Claude AI …») на мои задачи этого дня, не больше оставшейся оценки</span>
       </div>
       {err && <div className="err">{err}</div>}
