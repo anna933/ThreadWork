@@ -323,6 +323,28 @@ function splitToolList(text) {
   return [...new Set(out)];
 }
 
+/**
+ * Заголовок SKILL.md / команды: «---\nname: x\ndescription: …\n---». Значения в одну строку, в кавычках или блоком «>» / «|».
+ */
+function frontmatter(text) {
+  const m = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(String(text || ''));
+  if (!m) return {};
+  const out = {};
+  const lines = m[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([\w-]+):\s*(.*)$/.exec(lines[i]);
+    if (!kv) continue;
+    let v = kv[2].trim();
+    if (/^[>|][+-]?$/.test(v)) {
+      const block = [];
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || !lines[i + 1].trim())) block.push(lines[++i].trim());
+      v = block.filter(Boolean).join(' ');
+    } else if (/^(["']).*\1$/.test(v)) v = v.slice(1, -1);
+    out[kv[1]] = v;
+  }
+  return out;
+}
+
 /** Разбор строки вывода `claude -p --output-format stream-json`. */
 function parseStreamLine(line) {
   let ev;
@@ -2014,7 +2036,7 @@ module.exports = {
   createKeyCache, reviewerCandidates, reviewerFieldsPayload,
   TASK_STAGES, stageOfJob, withStage, taskStages, isRateLimit,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
-  PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission,
+  frontmatter, PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
