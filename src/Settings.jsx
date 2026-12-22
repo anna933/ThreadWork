@@ -229,6 +229,10 @@ export default function Settings({ initial, onSaved, onUi }) {
             </span>
             <span />
             <span className="xs muted">Пусто — как в /mr-review: внутри клона, в .claude\worktrees\mr-review-&lt;номер&gt;. Указана папка — worktree ревью создаётся в ней: mr-review-&lt;проект&gt;-&lt;номер&gt;. Уже созданные worktree не переносятся.</span>
+            <span>Замечания ревью</span>
+            <span><input type="checkbox" checked={!!s.review?.askFindings} onChange={(e) => setS({ ...s, review: { ...s.review, askFindings: e.target.checked } })} /> <span className="muted small">не публиковать сразу — присылать мне на решение</span></span>
+            <span />
+            <span className="xs muted">Новые замечания ревью чужого MR приходят карточкой в чат: отмечаешь, какие опубликовать, остальные не уходят в GitLab. Перепроверка прежних тредов (резолв исправленных, ответ на неисправленные) идёт как раньше. Без галочки так бывает только с третьего раунда на MR. Саморевью своего MR публикуется как раньше.</span>
             <span>Вики HQ (hq-llm-wiki)</span>
             <span style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
               <input type="checkbox" title="Использовать вики в разработке" checked={s.wiki?.enabled !== false} onChange={(e) => setS({ ...s, wiki: { ...s.wiki, enabled: e.target.checked } })} />

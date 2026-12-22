@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { isAuthError, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi, askQuestions, questionInput } = require('./logic.cjs');
+const { isAuthError, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi, askQuestions, questionInput, reviewAskMode } = require('./logic.cjs');
 const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
@@ -68,7 +68,7 @@ function loadSkill() {
 // Раунд 3+ ревью: новые замечания не публикуются, а возвращаются человеку на решение (одной строкой, без %: идёт через cmd.exe)
 const REVIEW_ASK_SYSTEM_PROMPT = [
   'This is a non-interactive run started from the ThreadWork desktop app; AskUserQuestion is unavailable and nobody will answer questions.',
-  'This MR already had two or more review rounds, so NEW findings must NOT be posted automatically: the human decides.',
+  'NEW findings must NOT be posted automatically: the human decides (this MR already had two or more review rounds, or the user turned off auto-posting of findings).',
   'Do the follow-up recheck of the earlier threads as instructed (resolve fixed ones, reply on unfixed ones) - that part is pre-authorized.',
   'Then: if there are NO new findings, post the Summary note and re-run the merge gate (step 12) and KEEP the review worktree (do not remove it).',
   'If there ARE new findings: post none of them, do not post the Summary, keep the review worktree, and end your answer with a fenced json block',
@@ -637,8 +637,9 @@ class DevRunner extends EventEmitter {
         recheck = prompts.recheckSection({ mr, threads: st.open, host: store.getSettings().gitlab.host });
       } catch (e) { this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось загрузить прежние замечания: ${e.message}` }); }
     }
-    // после двух моих раундов (у коллеги) новые замечания — мне на решение, а не сразу в GitLab
-    const askMode = !r.self && rounds >= 2;
+    // новые замечания — мне на решение, а не сразу в GitLab: после двух моих раундов у коллеги или всегда (галочка в настройках)
+    const askFindings = !!store.getSettings().review?.askFindings;
+    const askMode = reviewAskMode({ self: r.self, rounds, askFindings });
     // папка для worktree ревью из настроек; пусто — как велит /mr-review (.claude/worktrees в клоне)
     const worktree = reviewWorktreePath(store.getSettings().review?.worktreesDir, mr);
     if (worktree) fs.mkdirSync(path.dirname(worktree), { recursive: true });
@@ -658,7 +659,7 @@ class DevRunner extends EventEmitter {
       prompt, dir, askMode, rounds, worktree,
       info: `команда и контекст: ${defRef}${sha ? ` ${sha}` : ''}; правила: ${rulesFrom || 'нет'}${recheckCount ? `; перепроверка прежних замечаний: ${recheckCount}` : ''}`
         + `${worktree ? `; worktree ревью: ${worktree}` : ''}`
-        + `${askMode ? `; раунд ${rounds + 1} — новые замечания пришлю на решение, без публикации` : ''}`,
+        + `${askMode ? `; раунд ${rounds + 1} — новые замечания пришлю на решение, без публикации${askFindings && rounds < 2 ? ' (так в настройках)' : ''}` : ''}`,
     };
   }
 
