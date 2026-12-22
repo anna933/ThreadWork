@@ -1991,6 +1991,15 @@ function permissionReply(decision, input = {}, message = '') {
   return { behavior: 'deny', message: why ? `The user denied this action in ThreadWork: ${why}` : 'The user denied this action in ThreadWork.' };
 }
 
+/**
+ * Ревью чужого MR: новые замечания — человеку на решение, а не сразу в GitLab.
+ * Так после двух своих раундов на MR и всегда, если в настройках выключена автопубликация (review.askFindings).
+ * Саморевью своего MR — без вопросов: его замечания разбирает агент в чате задачи.
+ */
+function reviewAskMode({ self = false, rounds = 0, askFindings = false } = {}) {
+  return !self && (!!askFindings || rounds >= 2);
+}
+
 /** AskUserQuestion: вопросы для карточки — [{ question, header, multiSelect, options: [{ label, description }] }]. */
 function askQuestions(input = {}) {
   return (Array.isArray(input?.questions) ? input.questions : []).filter((q) => q && q.question).map((q) => ({
@@ -2096,7 +2105,7 @@ module.exports = {
   createKeyCache, reviewerCandidates, reviewerFieldsPayload,
   TASK_STAGES, stageOfJob, withStage, taskStages, isRateLimit,
   PERMISSION_MODES, permissionArgs, splitQueueResults,
-  frontmatter, PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission, askQuestions, questionInput,
+  frontmatter, PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission, askQuestions, questionInput, reviewAskMode,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,

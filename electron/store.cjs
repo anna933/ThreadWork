@@ -14,7 +14,8 @@ const DEFAULTS = {
   tempo: { baseUrl: 'https://api.tempo.io/4', dayHours: 8, fillKey: '' },
   // Где искать клоны репозиториев для ревью MR, которых нет в настройках проектов
   // worktreesDir — папка для worktree ревью; пусто — внутри клона (.claude/worktrees), как велит /mr-review
-  review: { reposDir: '', worktreesDir: '' },
+  // askFindings — новые замечания ревью не публиковать сразу, а присылать на решение (как после двух раундов)
+  review: { reposDir: '', worktreesDir: '', askFindings: false },
   // hq-llm-wiki: правила фреймворка и знания для агентов разработки, след задачи в вики.
   // path пусто — <папка с проектами>\hq-llm-wiki; push — пушить коммит вики в main (иначе коммит остаётся локальным)
   wiki: { enabled: true, path: '', push: false },

@@ -1772,3 +1772,11 @@ test('Slack: кнопка и текст сообщения ревьюеру', as
   assert.match(text, /hq!2 → dev \(draft\): https:\/\/g\/2/);
   assert.doesNotMatch(text, /hq!3/);
 });
+
+test('reviewAskMode: замечания на решение — с третьего раунда или всегда по галочке, саморевью — нет', () => {
+  assert.equal(L.reviewAskMode({ rounds: 0 }), false);
+  assert.equal(L.reviewAskMode({ rounds: 2 }), true);
+  assert.equal(L.reviewAskMode({ rounds: 0, askFindings: true }), true);
+  assert.equal(L.reviewAskMode({ self: true, rounds: 3, askFindings: true }), false);
+  assert.equal(L.reviewAskMode(), false);
+});
