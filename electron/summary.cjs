@@ -23,6 +23,9 @@ function buildPrompt(issue, lang) {
       ? 'Формат — только markdown, без вступления:\n- 3–5 пунктов «что сделать», каждый одной строкой, конкретно.\n**Готово, когда:** одна строка с критерием готовности, если он есть в задаче.\n**Неясно:** один-два вопроса, если в задаче чего-то не хватает; иначе этой строки нет.'
       : 'Format — markdown only, no intro:\n- 3–5 bullets "what to do", one line each, concrete.\n**Done when:** one line with the acceptance criterion if the task has one.\n**Unclear:** one or two questions if something is missing; otherwise omit this line.',
     ru ? 'Не используй инструменты и не читай файлы — только текст ниже.' : 'Do not use tools or read files — only the text below.',
+    ru
+      ? 'Описание может быть в разметке Jira wiki: {{x}} — это код, пиши его как `x`; *x* — жирный, пиши **x**. Разметку Jira в ответ не переноси.'
+      : 'The description may use Jira wiki markup: {{x}} is code, write it as `x`; *x* is bold, write **x**. Do not copy Jira markup into the answer.',
     '',
     `Задача / Task: ${issue.key} — ${f.summary}`,
     `Тип / Type: ${f.issuetype?.name || '-'} · Статус / Status: ${f.status?.name || '-'}`,

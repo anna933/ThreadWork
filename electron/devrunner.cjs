@@ -1313,6 +1313,12 @@ class DevRunner extends EventEmitter {
               if (!r.context.effort && r.context.model) r.context.effort = effort || effortFor(ccSettings(), r.context.model, process.env);
             }
             // агенты сессии (субагенты Claude): кто сейчас работает и сколько уже закончили
+            if (ev?.type === 'system' && ev.subtype === 'init' && Array.isArray(ev.skills)) {
+              // скиллы этого запуска для подсказки «/» в чате; последний список — и для запусков, где init ещё не было
+              r.skills = ev.skills;
+              r.skillPlugins = (ev.plugins || []).filter((p) => p?.path && p.path !== 'builtin').map((p) => ({ name: p.name, path: p.path }));
+              store.setState('ccSkills', { skills: r.skills, plugins: r.skillPlugins, at: Date.now() });
+            }
             const ag = updateAgents(r.agents, ev);
             if (ag.finished !== (r.agents?.finished || 0) || Object.keys(ag.running).length !== Object.keys(r.agents?.running || {}).length || ev.parent_tool_use_id) { r.agents = ag; this.touch(r); } else r.agents = ag;
           } catch { /* не JSON */ }
@@ -1377,6 +1383,13 @@ class DevRunner extends EventEmitter {
       this.log(r, { kind: 'error', text: `Не удалось подключить запросы разрешений: ${e.message}` });
       return '';
     }
+  }
+
+  /** Скиллы для подсказки «/» в чате запуска: [{ name, description }]. */
+  skillList(id) {
+    const r = this.runs.get(id);
+    const g = store.getState('ccSkills', null) || {};
+    return require('./skills.cjs').list({ skills: r?.skills || g.skills || [], plugins: r?.skillPlugins || g.plugins || [], cwd: r?.cwd || '' });
   }
 
   /** Запрос разрешения от агента: правило «до конца запуска» → сразу да, иначе карточка в чате и ожидание человека. */

@@ -1673,3 +1673,61 @@ test('AskUserQuestion: вопросы для карточки и answers для 
   assert.equal(L.questionInput(input, { 'Какой MR?': 'свой ответ', 'Что проверить?': [] }), null);
   assert.equal(L.questionInput({}, {}), null);
 });
+
+test('jiraMonoToMd: {{x}} из Jira wiki → `x`, блоки кода не трогает', async () => {
+  const { jiraMonoToMd } = await import('../src/md.mjs');
+  assert.equal(jiraMonoToMd('- Обновить {{Clients/Hqpd.Client}} в {{main}}'), '- Обновить `Clients/Hqpd.Client` в `main`');
+  assert.equal(jiraMonoToMd('{{DateField = ReportDate}}'), '`DateField = ReportDate`');
+  assert.equal(jiraMonoToMd('```js\nstyle={{ a: 1 }}\n```'), '```js\nstyle={{ a: 1 }}\n```');
+  assert.equal(jiraMonoToMd('нет разметки'), 'нет разметки');
+});
+
+test('frontmatter: имя и описание из SKILL.md, блок «>» и кавычки', () => {
+  assert.deepEqual(L.frontmatter('---\nname: send-to-review\ndescription: Sends the ticket — to review.\n---\n# x'), { name: 'send-to-review', description: 'Sends the ticket — to review.' });
+  assert.deepEqual(L.frontmatter('\uFEFF---\r\nname: "a"\r\ndescription: >\r\n  line one\r\n  line two\r\nmodel: haiku\r\n---\r\n'), { name: 'a', description: 'line one line two', model: 'haiku' });
+  assert.deepEqual(L.frontmatter('# без заголовка'), {});
+});
+
+test('skills.list: имена из init, описания — проект, личные, плагины, синхронизированные', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-skills-'));
+  const put = (p, t) => { fs.mkdirSync(path.dirname(path.join(tmp, p)), { recursive: true }); fs.writeFileSync(path.join(tmp, p), t); };
+  const sk = (d) => `---\nname: x\ndescription: ${d}\n---\n`;
+  put('home/.claude/skills/send-to-review/SKILL.md', sk('личный'));
+  put('home/.claude/commands/fix.md', sk('команда'));
+  put('proj/.claude/skills/task-next/SKILL.md', sk('проект'));
+  put('proj/.claude/skills/send-to-review/SKILL.md', sk('проект важнее'));
+  put('plug/skills/api-testing/SKILL.md', sk('плагин'));
+  put('home/.claude/skills/synced/b1/manifest.json', JSON.stringify({ skills: [{ name: 'docs', description: 'синхр' }] }));
+  const list = require('../electron/skills.cjs').list;
+  const init = ['send-to-review', 'task-next', 'fix', 'postman:api-testing', 'anthropic-skills:docs', 'verify'];
+  assert.deepEqual(list({ skills: init, plugins: [{ name: 'postman', path: path.join(tmp, 'plug') }], cwd: path.join(tmp, 'proj') }, path.join(tmp, 'home')), [
+    { name: 'send-to-review', description: 'проект важнее' },
+    { name: 'task-next', description: 'проект' },
+    { name: 'fix', description: 'команда' },
+    { name: 'postman:api-testing', description: 'плагин' },
+    { name: 'anthropic-skills:docs', description: 'синхр' },
+    { name: 'verify', description: '' },
+  ]);
+  // без init — всё, что нашлось в файлах
+  assert.ok(list({}, path.join(tmp, 'home')).some((x) => x.name === 'send-to-review'));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('slashQuery и filterSkills: подсказка по «/»', async () => {
+  const { slashQuery, filterSkills } = await import('../src/skillpick.mjs');
+  assert.equal(slashQuery('/'), '');
+  assert.equal(slashQuery('/mr-r'), 'mr-r');
+  assert.equal(slashQuery('/mr-review 1006'), null); // имя уже выбрано
+  assert.equal(slashQuery('привет /x'), null);
+  const list = [
+    { name: 'code-review-queue', description: 'review queue' },
+    { name: 'anthropic-skills:mr-review2', description: 'background review' },
+    { name: 'mr-review-batch', description: 'all MRs' },
+    { name: 'send-to-review', description: 'Jira' },
+  ];
+  assert.deepEqual(filterSkills(list, 'mr').map((x) => x.name), ['anthropic-skills:mr-review2', 'mr-review-batch']);
+  assert.deepEqual(filterSkills(list, 'review').map((x) => x.name), ['code-review-queue', 'anthropic-skills:mr-review2', 'mr-review-batch', 'send-to-review']);
+  assert.deepEqual(filterSkills(list, 'jira').map((x) => x.name), ['send-to-review']);
+  assert.equal(filterSkills(list, '').length, 4);
+});

@@ -4,6 +4,7 @@ import { ClaudeTimeBox } from './Time.jsx';
 import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
+import { slashQuery, filterSkills } from './skillpick.mjs';
 import { runMrs, pushWaits, submoduleUpdateCmd } from './mrlinks.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
 import { runJobLabel, otherStages } from './runlabel.mjs';
@@ -323,6 +324,7 @@ function RunDetail({ run, issues = [] }) {
   const [files, setFiles] = useState([]);
   const [drag, setDrag] = useState(false);
   const fileRef = useRef(null);
+  const pickerRef = useRef(null);
   const addFiles = (list) => {
     const arr = [...(list || [])].filter((f) => f.size > 0 || f.type);
     if (!arr.length) return;
@@ -454,10 +456,12 @@ function RunDetail({ run, issues = [] }) {
         onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}>
         <input ref={fileRef} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
         <button title="Приложить файлы (можно и вставить скриншот Ctrl+V или перетащить файлы сюда)" disabled={!run.sessionId} onClick={() => fileRef.current?.click()}>📎</button>
+        <SkillPicker runId={run.id} msg={msg} setMsg={setMsg} pickerRef={pickerRef} />
         <textarea placeholder={!run.sessionId ? (isReview && (run.reviewSessions || []).length > 1 ? 'Выбери MR выше — сообщение продолжит его сессию ревью' : 'Сессии ещё нет') : run.needsAnswer ? 'Ответь Claude… (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)' : 'Сообщение Claude в эту же сессию (Enter — отправить, Shift+Enter — новая строка, Ctrl+V — вставить скриншот)'}
           value={msg} onChange={(e) => setMsg(e.target.value)}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
           onKeyDown={(e) => {
+            if (pickerRef.current?.(e)) return;
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (canSend) send(); }
           }} />
         <button className="primary" disabled={!canSend} title={active ? 'Claude ещё работает — отправить можно после ответа' : ''} onClick={send}>Отправить</button>
@@ -472,6 +476,41 @@ function RunDetail({ run, issues = [] }) {
           </div>
         </Modal>
       )}
+    </div>
+  );
+}
+/**
+ * Подсказка скиллов: «/» в начале сообщения → список скиллов этого запуска (имена из init Claude Code, описания из SKILL.md).
+ * ↑/↓ — выбор, Enter или Tab — подставить «/имя », Esc — закрыть. Обработчик клавиш отдаётся полю через pickerRef.
+ */
+function SkillPicker({ runId, msg, setMsg, pickerRef }) {
+  const [skills, setSkills] = useState(null);
+  const [idx, setIdx] = useState(0);
+  const [closedFor, setClosedFor] = useState(null);
+  const q = slashQuery(msg);
+  useEffect(() => { setSkills(null); }, [runId]);
+  useEffect(() => { if (q != null && skills == null) api.ccSkills(runId).then((l) => setSkills(l || [])).catch(() => setSkills([])); }, [q != null, skills, runId]);
+  useEffect(() => { setIdx(0); }, [q]);
+  const items = q != null && closedFor !== msg && skills ? filterSkills(skills, q) : [];
+  const listRef = useRef(null);
+  useEffect(() => { listRef.current?.children[idx]?.scrollIntoView({ block: 'nearest' }); }, [idx]);
+  const choose = (s) => { setMsg(`/${s.name} `); setClosedFor(null); };
+  pickerRef.current = items.length ? (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setIdx((i) => (i + 1) % items.length); return true; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); setIdx((i) => (i - 1 + items.length) % items.length); return true; }
+    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); choose(items[Math.min(idx, items.length - 1)]); return true; }
+    if (e.key === 'Escape') { e.preventDefault(); setClosedFor(msg); return true; }
+    return false;
+  } : null;
+  if (!items.length) return null;
+  return (
+    <div className="skillpick" ref={listRef}>
+      {items.map((s, i) => (
+        <div key={s.name} className={`skillpick-item${i === idx ? ' on' : ''}`} onMouseEnter={() => setIdx(i)} onMouseDown={(e) => { e.preventDefault(); choose(s); }}>
+          <span className="skillpick-name">/{s.name}</span>
+          {s.description && <span className="skillpick-desc">{s.description}</span>}
+        </div>
+      ))}
     </div>
   );
 }
