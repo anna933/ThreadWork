@@ -7,6 +7,7 @@ export default function Settings({ initial, onSaved, onUi }) {
   const [s, setS] = useState(initial ? clone(initial.settings) : null);
   const [jiraToken, setJiraToken] = useState('');
   const [tempoToken, setTempoToken] = useState('');
+  const [slackToken, setSlackToken] = useState('');
   const [boards, setBoards] = useState(null);
   const [checks, setChecks] = useState({});
   const [saved, setSaved] = useState('');
@@ -32,8 +33,9 @@ export default function Settings({ initial, onSaved, onUi }) {
   async function save() {
     if (jiraToken) await api.setSecret('jiraToken', jiraToken);
     if (tempoToken) await api.setSecret('tempoToken', tempoToken);
+    if (slackToken) await api.setSecret('slackUserToken', slackToken);
     await api.setSettings(s);
-    setJiraToken(''); setTempoToken('');
+    setJiraToken(''); setTempoToken(''); setSlackToken('');
     const fresh = await api.getSettings();
     setSaved('Сохранено');
     setTimeout(() => setSaved(''), 2500);
@@ -113,6 +115,21 @@ export default function Settings({ initial, onSaved, onUi }) {
             <span><input style={{ width: 110 }} value={s.tempo?.fillKey || ''} placeholder="NHQ-1234" onChange={(e) => set('tempo.fillKey', e.target.value.trim().toUpperCase())} /> <span className="xs muted">куда при добивке дня до нормы относить остаток, который не влез в оценки задач; пусто — остаток не распределяется</span></span>
             <span />
             <span className="xs muted">Время работы Claude копится на вкладке «Время» по задачам и видам работы (Claude AI Research / Code review / Development / Testing). В Tempo оно уходит только по кнопке, с твоего аккаунта.</span>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Slack — сообщение ревьюеру</legend>
+          <div className="grid2">
+            <span>Токен пользователя</span>
+            <span>
+              <input type="password" style={{ width: 320 }} value={slackToken} placeholder={initial.hasSlackToken ? 'сохранён — введи, чтобы заменить' : 'xoxp-…'} onChange={(e) => setSlackToken(e.target.value.trim())} />
+              {' '}<button className="small" onClick={() => check('slack', async () => { if (slackToken) await api.setSecret('slackUserToken', slackToken); return api.checkSlack(); })}>Проверить</button>
+              {initial.hasSlackToken && <>{' '}<button className="small" onClick={() => check('slack', async () => { await api.setSecret('slackUserToken', ''); setSlackToken(''); onSaved(await api.getSettings()); return 'токен удалён'; })}>Удалить</button></>}
+              {' '}<span className="small">{checks.slack}</span>
+            </span>
+            <span />
+            <span className="xs muted">Для кнопки «Ревьюеру в Slack» на доске: личное сообщение от вашего имени. api.slack.com/apps → своё приложение → OAuth &amp; Permissions → User Token Scopes: chat:write, im:write, users:read, users:read.email → Install to Workspace. Ленту и переписку приложение не читает. Без токена текст можно скопировать.</span>
           </div>
         </fieldset>
 

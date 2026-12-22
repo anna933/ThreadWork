@@ -17,7 +17,8 @@ const usage = require('./usage.cjs');
 const planner = require('./planner.cjs');
 const tempo = require('./tempo.cjs');
 const timelog = require('./timelog.cjs');
-const { projectForIssue } = require('./logic.cjs');
+const slack = require('./slack.cjs');
+const { projectForIssue, matchSlackUser } = require('./logic.cjs');
 const { DevRunner } = require('./devrunner.cjs');
 const { parseDuration, fmtDuration, localTime, localDate, datesBetween, buildTimesheet } = require('./logic.cjs');
 
@@ -180,18 +181,32 @@ function handle(channel, fn) {
 }
 
 function registerIpc() {
-  handle('settings:get', () => ({ settings: store.getSettings(), hasJiraToken: store.hasSecret('jiraToken'), hasTempoToken: store.hasSecret('tempoToken') }));
+  handle('settings:get', () => ({ settings: store.getSettings(), hasJiraToken: store.hasSecret('jiraToken'), hasTempoToken: store.hasSecret('tempoToken'), hasSlackToken: slack.hasToken() }));
   handle('settings:set', (s) => { const r = store.setSettings(s); applyTheme(r.ui?.theme); jira.reset(); gitlab.reset(); startPolling(); return r; });
   handle('theme:set', (theme) => { applyTheme(theme); return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'; }); // предпросмотр до сохранения
   handle('secret:set', (name, value) => {
-    if (!['jiraToken', 'tempoToken'].includes(name)) throw new Error('Неизвестный секрет');
+    if (!['jiraToken', 'tempoToken', slack.SECRET].includes(name)) throw new Error('Неизвестный секрет');
     store.setSecret(name, value);
-    jira.reset(); tempo.reset();
+    jira.reset(); tempo.reset(); slack.reset();
     return true;
   });
   handle('check:jira', async () => { jira.reset(); const m = await jira.myself(); return `${m.displayName} (${m.emailAddress || m.accountId})`; });
   handle('check:gitlab', async () => { gitlab.reset(); const u = await gitlab.me(); return `${u.name} (@${u.username})`; });
   handle('check:tempo', () => tempo.check());
+  handle('check:slack', () => slack.check());
+  // Окно «Ревьюеру в Slack»: список людей и кто из них ревьюер; без токена — только текст для копирования
+  handle('slack:recipients', async (reviewer) => {
+    if (!slack.hasToken()) return { configured: false, people: [], userId: '' };
+    const people = await slack.listUsers();
+    const savedId = store.getState('slackUsers', {})[reviewer?.id];
+    const email = reviewer?.id && !savedId ? await jira.userEmail(reviewer.id).catch(() => '') : '';
+    return { configured: true, people: people.map(({ id, name }) => ({ id, name })), userId: matchSlackUser(people, { savedId, email, name: reviewer?.name }) };
+  });
+  handle('slack:send', async (userId, text, reviewerId) => {
+    await slack.sendDirect(userId, text);
+    if (reviewerId) store.setState('slackUsers', { ...store.getState('slackUsers', {}), [reviewerId]: userId });
+    return true;
+  });
   handle('jira:boards', () => jira.listBoards());
 
   // Время Claude → Tempo: накопленное по запускам и ручные записи; списывается только по кнопке
@@ -498,7 +513,7 @@ function start() {
     refreshBoard();
     refreshUsage().catch(() => {}); // агент потратил часть лимита
   });
-  if (store.hasSecret('slackToken')) store.setSecret('slackToken', ''); // интеграция со Slack убрана — старый токен не храним
+  if (store.hasSecret('slackToken')) store.setSecret('slackToken', ''); // токен старой ленты Slack (search:read) не храним; отправка ревьюеру — slackUserToken
   registerIpc();
   applyTheme(store.getSettings().ui?.theme); // до создания окна, чтобы не мигало при запуске
   createWindow();

@@ -2058,7 +2058,41 @@ function reviewerFieldsPayload(fieldIds = [], picks = {}) {
   return body;
 }
 
+/** Участники Slack из users.list → [{ id, name, email }]: без ботов, удалённых и Slackbot, по имени. */
+function slackPeople(members = []) {
+  return members.filter((m) => m && !m.deleted && !m.is_bot && m.id !== 'USLACKBOT')
+    .map((m) => ({ id: m.id, name: m.profile?.real_name || m.real_name || m.name || m.id, email: m.profile?.email || '' }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Кто из участников Slack — этот человек из Jira: прошлый выбор пользователя → почта → полное имя.
+ * Имя засчитывается, только если совпал ровно один человек: чужому человеку сообщение предлагать нельзя.
+ */
+function matchSlackUser(people = [], { savedId, email, name } = {}) {
+  const norm = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const saved = savedId && people.find((p) => p.id === savedId);
+  if (saved) return saved.id;
+  const byMail = norm(email) && people.find((p) => norm(p.email) === norm(email));
+  if (byMail) return byMail.id;
+  const byName = norm(name) ? people.filter((p) => norm(p.name) === norm(name)) : [];
+  return byName.length === 1 ? byName[0].id : '';
+}
+
+/** Служебные символы разметки Slack в обычном тексте. */
+function slackEscape(text) {
+  return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Ошибка Slack API понятным текстом. */
+function slackErrorText(method, data = {}) {
+  if (data.error === 'missing_scope') return `Slack: токену не хватает права ${data.needed || ''}`.trim();
+  if (['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive'].includes(data.error)) return 'Slack: токен не подходит или отозван — замените его в настройках';
+  return `Slack ${method}: ${data.error || 'неизвестная ошибка'}`;
+}
+
 module.exports = {
+  slackPeople, matchSlackUser, slackEscape, slackErrorText,
   createKeyCache, reviewerCandidates, reviewerFieldsPayload,
   TASK_STAGES, stageOfJob, withStage, taskStages, isRateLimit,
   PERMISSION_MODES, permissionArgs, splitQueueResults,

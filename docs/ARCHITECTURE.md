@@ -21,6 +21,7 @@
 | `summary.cjs` | Пересказ задачи RU/EN |
 | `daily.cjs` | Отчёт для дейлика по расписанию |
 | `usage.cjs` | Лимиты Claude через `claude -p "/usage"` |
+| `slack.cjs` | Только отправка: `users.list` (кэш на час), `conversations.open` + `chat.postMessage` токеном пользователя (секрет `slackUserToken`). IPC `slack:recipients`, `slack:send`; выбранный получатель запоминается в `slackUsers.json` по accountId Jira. Текст и условие кнопки — `src/slackmsg.mjs` |
 | `timelog.cjs` | Накопление фактического времени Claude по задаче, дате и виду работы (`claudeTime.json`) |
 | `tempo.cjs` | Tempo REST API v4: атрибут «Claude AI …», создание ворклогов |
 

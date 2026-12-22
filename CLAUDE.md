@@ -16,7 +16,7 @@ PowerShell блокирует `npm.ps1` — всегда `npm.cmd`.
 | Тесты | `npm.cmd test` (node:test, `test/logic.test.cjs`) |
 | Сборка интерфейса | `npx.cmd vite build` |
 | Установщик | `npm.cmd run dist` → `release\ThreadWork Setup <версия>.exe` |
-| Установка (дать пользователю одной строкой) | `Start-Process "D:\Work\ThreadWork\release\ThreadWork Setup 0.1.63.exe"` |
+| Установка (дать пользователю одной строкой) | `Start-Process "D:\Work\ThreadWork\release\ThreadWork Setup 0.1.64.exe"` |
 
 Данные приложения: `%APPDATA%\ThreadWork\` (`settings.json`, `runs.json` — запуски и их логи, `claudeTime.json` — время Claude для Tempo, `secrets.json` — **не читать**).
 
@@ -37,7 +37,7 @@ PowerShell блокирует `npm.ps1` — всегда `npm.cmd`.
 - Самому не запускать на данных пользователя реальные ревью, push, апрувы, записи в Tempo и Jira. Проверки — только read-only `glab api` / Jira, либо моки.
 - Апрув MR — только после явного «Да» пользователя. Любому MR нужен хотя бы один апрув, даже если правила GitLab его не требуют.
 - Разрешения агентов = разрешения Claude Code пользователя (`~/.claude/settings.json`, 17.12.2026): `permissions.allow` наследуется, режим по умолчанию `acceptEdits` (без флага у разработчика с режимом «спрашивать» агенту в `-p` отказывали в правках, 18.12), ничего не запрещается; свои списки (`JIRA_READ_TOOLS`, `PLAN_TOOLS`, `REVIEW_TOOLS`) только добавляют. Публикацию плана и компонентов в Jira по-прежнему делает приложение — промпты просят агента в Jira не писать, чтобы не было дублей.
-- Slack из приложения удалён — не возвращать.
+- Slack: ленту и упоминания не возвращать. Есть только отправка ревьюеру по кнопке (`electron/slack.cjs`), всегда с подтверждением в окне.
 
 ## Подводные камни окружения
 

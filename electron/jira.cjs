@@ -218,4 +218,10 @@ async function searchUsers(query) {
     .map((u) => ({ id: u.accountId, name: u.displayName }));
 }
 
-module.exports = { setReviewers, searchUsers, addComment, updateComment, projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };
+/** Почта человека по accountId; '' — если он скрыл её в профиле Atlassian. */
+async function userEmail(accountId) {
+  const u = await request(`/rest/api/3/user?${new URLSearchParams({ accountId })}`);
+  return u?.emailAddress || '';
+}
+
+module.exports = { userEmail, setReviewers, searchUsers, addComment, updateComment, projectComponents, updateComponents, myself, reset, listBoards, loadBoard, myReviewQueue, getIssue, transitions, doTransition, moveToInProgress, addWorklog, searchJql, changelog, worklogs };

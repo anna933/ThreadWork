@@ -83,7 +83,7 @@ function getSettings() {
     if (!s.dev.permissionMode) s.dev.permissionMode = 'acceptEdits';
     s.dev.permissionModeV = 3;
   }
-  delete s.slack; // интеграция со Slack убрана; старый ключ в settings.json игнорируется
+  delete s.slack; // настройки старой ленты Slack; ключ в settings.json игнорируется
   if (!s.dev.worktreesDir) s.dev.worktreesDir = require('./logic.cjs').defaultWorktreesDir({ home: app.getPath('home'), hasD: process.platform === 'win32' && fs.existsSync('D:\\') });
   if (!s.review.reposDir) {
     // по умолчанию — папка, где лежит клон первого репозитория проекта (D:\source\repos\SalesCentral → D:\source\repos)

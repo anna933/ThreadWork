@@ -4,6 +4,7 @@ import { issueSearchText, matchesQuery } from './search.mjs';
 import { runJobLabel, taskRunOf, planActive, isActive } from './runlabel.mjs';
 import { ClaudeTimeBox, MyKindSelect, kindLabel } from './Time.jsx';
 import { jiraMonoToMd } from './md.mjs';
+import { canAskReview, currentReviewer, reviewMessage } from './slackmsg.mjs';
 import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd, CopyBtn, mdPlainAll } from './ui.jsx';
 
 const SEV_ORDER = ['critical', 'major', 'minor', 'trivial'];
@@ -157,12 +158,13 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
           </Chip>
         ))}
       </div>
-      {(conflictMrs.length > 0 || canStart || canFix || canPlan) && (
+      {(conflictMrs.length > 0 || canStart || canFix || canPlan || canAskReview(i)) && (
         <div className="cardacts">
           {canFix && <FixReviewButton i={i} runs={runs} go={go} />}
           {!canFix && conflictMrs.slice(0, 1).map((m) => (
             <button key={m.id} className="small" onClick={(e) => { e.stopPropagation(); resolveConflict(m, i, go); }}>Разрешить конфликт</button>
           ))}
+          {canAskReview(i) && <SlackReviewButton key={i.key} i={i} go={go} />}
           {canPlan && <PlanButton small i={i} run={taskRunOf(runs)} go={go} />}
           {canStart && !conflictMrs.length && <StartButton small runs={runs} onStart={onStart} />}
         </div>
@@ -268,6 +270,68 @@ function PlanButton({ i, run, go, small }) {
         </span>
       )}
     </>
+  );
+}
+
+/** «Ревьюеру в Slack»: окно с получателем и текстом; сообщение уходит только по кнопке «Отправить». */
+function SlackReviewButton({ i, go }) {
+  const [show, setShow] = useState(false);
+  const [sent, setSent] = useState(false);
+  const rv = currentReviewer(i);
+  return (
+    <>
+      <button className="small" title={`Личное сообщение в Slack со ссылками на MR — ревьюеру L${i.level}${rv.name ? `: ${rv.name}` : ''}. Перед отправкой покажу текст.`}
+        onClick={(e) => { e.stopPropagation(); setShow(true); }}>{sent ? '✓ Отправлено в Slack' : '💬 Ревьюеру в Slack'}</button>
+      {show && (
+        <span onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+          <SlackReviewDialog i={i} reviewer={rv} go={go} onClose={() => setShow(false)} onSent={() => { setSent(true); setShow(false); }} />
+        </span>
+      )}
+    </>
+  );
+}
+
+function SlackReviewDialog({ i, reviewer, go, onClose, onSent }) {
+  const [text, setText] = useState(() => reviewMessage(i));
+  const [to, setTo] = useState(null); // { configured, people }
+  const [userId, setUserId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let alive = true;
+    api.slackRecipients({ id: reviewer.id, name: reviewer.name })
+      .then((r) => { if (alive) { setTo(r); setUserId(r.userId); } }, (e) => alive && setErr(e.message));
+    return () => { alive = false; };
+  }, []);
+  async function send() {
+    setBusy(true); setErr('');
+    try { await api.slackSend(userId, text, reviewer.id); onSent(); } catch (e) { setErr(e.message); setBusy(false); }
+  }
+  return (
+    <Modal onClose={onClose}>
+      <h3>{i.key}: сообщение ревьюеру</h3>
+      <div className="grid2 small">
+        <span className="muted">Ревьюер L{i.level}</span><span>{reviewer.name || 'не указан в Jira'}</span>
+        <span className="muted">Кому в Slack</span>
+        <span>
+          {!to && !err && <span className="muted">ищу в Slack…</span>}
+          {to?.configured && (
+            <select value={userId} disabled={busy} onChange={(e) => setUserId(e.target.value)}>
+              <option value="">— выберите —</option>
+              {to.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          )}
+          {to && !to.configured && <span>токен не задан — <button className="link" onClick={() => { onClose(); go('settings'); }}>добавить в настройках</button> или скопировать текст</span>}
+        </span>
+      </div>
+      <textarea rows="8" style={{ width: '100%', boxSizing: 'border-box', marginTop: 10 }} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
+      {err && <div className="err" style={{ margin: '10px 0 0' }}>{err}</div>}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginTop: 12 }}>
+        <CopyBtn text={text} label="Копировать текст" />
+        <button onClick={onClose}>Отмена</button>
+        <button className="primary" disabled={busy || !userId || !text.trim()} onClick={send}>{busy ? 'Отправляю…' : 'Отправить'}</button>
+      </div>
+    </Modal>
   );
 }
 
@@ -449,6 +513,7 @@ function IssuePanel({ i, people = [], runs, onClose, onStart, go }) {
           <h5 style={{ margin: 0, whiteSpace: 'nowrap' }}>Merge requests</h5>
           <span style={{ display: 'inline-flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, alignItems: 'center' }}>
             <FixReviewButton i={i} runs={runs} go={go} />
+            {canAskReview(i) && <SlackReviewButton key={i.key} i={i} go={go} />}
             {i.assignedToMe && <SelfReviewButton i={i} run={taskRunOf(runs)} go={go} />}
             {i.mrs.length > 1 && <OpenAllMrsButton mrs={i.mrs} />}
           </span>

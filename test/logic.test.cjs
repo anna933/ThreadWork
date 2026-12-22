@@ -1731,3 +1731,44 @@ test('slashQuery и filterSkills: подсказка по «/»', async () => {
   assert.deepEqual(filterSkills(list, 'jira').map((x) => x.name), ['send-to-review']);
   assert.equal(filterSkills(list, '').length, 4);
 });
+
+test('Slack: люди без ботов и поиск ревьюера — прошлый выбор, почта, единственное имя', () => {
+  const people = L.slackPeople([
+    { id: 'U1', profile: { real_name: 'Ivan Petrov', email: 'ip@x.com' } },
+    { id: 'U2', real_name: 'Anna Li' },
+    { id: 'U3', real_name: 'Anna Li' },
+    { id: 'B1', real_name: 'Bot', is_bot: true },
+    { id: 'U4', real_name: 'Gone', deleted: true },
+    { id: 'USLACKBOT', real_name: 'Slackbot' },
+  ]);
+  assert.deepEqual(people.map((p) => p.id).sort(), ['U1', 'U2', 'U3']);
+  assert.equal(L.matchSlackUser(people, { email: 'IP@x.com', name: 'Другое Имя' }), 'U1');
+  assert.equal(L.matchSlackUser(people, { name: ' ivan  petrov ' }), 'U1');
+  assert.equal(L.matchSlackUser(people, { name: 'Anna Li' }), ''); // двое с одним именем — выбирает человек
+  assert.equal(L.matchSlackUser(people, { savedId: 'U3', name: 'Anna Li' }), 'U3');
+  assert.equal(L.matchSlackUser(people, { savedId: 'U4', email: '', name: '' }), '');
+});
+
+test('Slack: экранирование и ошибки', () => {
+  assert.equal(L.slackEscape('a <b> & c'), 'a &lt;b&gt; &amp; c');
+  assert.match(L.slackErrorText('users.list', { error: 'missing_scope', needed: 'users:read' }), /users:read/);
+  assert.match(L.slackErrorText('auth.test', { error: 'invalid_auth' }), /настройках/);
+});
+
+test('Slack: кнопка и текст сообщения ревьюеру', async () => {
+  const { canAskReview, currentReviewer, reviewMessage } = await import('../src/slackmsg.mjs');
+  const mr = (o) => ({ state: 'opened', ref: 'hq!1', target_branch: 'hq', url: 'https://g/1', ...o });
+  const i = { key: 'NHQ-1', summary: 'Отчёт', url: 'https://j/NHQ-1', level: 2, assignedToMe: true, reviewers: { l1: 'A', l1Id: 'a', l2: 'B', l2Id: 'b' },
+    mrs: [mr(), mr({ ref: 'hq!2', target_branch: 'dev', url: 'https://g/2', draft: true }), mr({ ref: 'hq!3', state: 'merged', url: 'https://g/3' })] };
+  assert.deepEqual(currentReviewer(i), { id: 'b', name: 'B', me: false });
+  assert.equal(canAskReview(i), true);
+  assert.equal(canAskReview({ ...i, level: null }), false);
+  assert.equal(canAskReview({ ...i, assignedToMe: false }), false);
+  assert.equal(canAskReview({ ...i, mrs: [i.mrs[2]] }), false);
+  assert.equal(canAskReview({ ...i, reviewers: { ...i.reviewers, meL2: true } }), false);
+  const text = reviewMessage(i);
+  assert.match(text, /NHQ-1 «Отчёт» \(Code Review Level 2\)/);
+  assert.match(text, /hq!1 → hq: https:\/\/g\/1/);
+  assert.match(text, /hq!2 → dev \(draft\): https:\/\/g\/2/);
+  assert.doesNotMatch(text, /hq!3/);
+});
