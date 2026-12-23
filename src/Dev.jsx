@@ -5,7 +5,7 @@ import { LimitsBar, LoginHint } from './Usage.jsx';
 import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
 import { slashQuery, filterSkills } from './skillpick.mjs';
-import { runMrs, pushWaits, submoduleUpdateCmd } from './mrlinks.mjs';
+import { runMrs, taskUrl, pushWaits, submoduleUpdateCmd } from './mrlinks.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
 import { runJobLabel, otherStages } from './runlabel.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
@@ -179,7 +179,7 @@ function OpenMrButton({ mrs }) {
   );
 }
 
-export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
+export default function Dev({ runs, focus, seen, markSeen, issues = [], jiraBase = '' }) {
   // без перехода к конкретному чату — «Мои» и тот, где Claude сейчас работает (devpick.mjs)
   const [sel, setSel] = useState(() => focus?.id || pickRun(runs, 'mine')?.id);
   const [scope, setScope] = useState(() => { const f = runs.find((r) => r.id === focus?.id); return f && isOthers(f) ? 'others' : 'mine'; });
@@ -244,7 +244,7 @@ export default function Dev({ runs, focus, seen, markSeen, issues = [] }) {
           );
         })}
       </div>
-      {run ? <RunDetail key={run.id} run={run} issues={issues} /> : <div className="empty" style={{ flex: 1 }}>Выбери запуск слева</div>}
+      {run ? <RunDetail key={run.id} run={run} issues={issues} jiraBase={jiraBase} /> : <div className="empty" style={{ flex: 1 }}>Выбери запуск слева</div>}
     </>
   );
 }
@@ -296,7 +296,8 @@ function PushWait({ run, onPush }) {
   );
 }
 
-function RunDetail({ run, issues = [] }) {
+function RunDetail({ run, issues = [], jiraBase = '' }) {
+  const jiraLink = taskUrl(run.key, jiraBase);
   const [log, setLog] = useState([]);
   const [msg, setMsg] = useState('');
   const [diff, setDiff] = useState(null);
@@ -350,7 +351,10 @@ function RunDetail({ run, issues = [] }) {
     <div className="rundetail">
       <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border)', background: 'var(--surface)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="key">{run.key}</span><b>{run.summary}</b><Chip tone={tone}>{text}</Chip>
+          {jiraLink
+            ? <button className="link key" title="Открыть задачу в Jira" onClick={() => open(jiraLink)}>{run.key} ↗</button>
+            : <span className="key">{run.key}</span>}
+          <b>{run.summary}</b><Chip tone={tone}>{text}</Chip>
           <span className="spacer" />
           {run.context?.model && <span className="xs" title="модель и усилие (effort) сессии Claude">{modelLabel(run.context.model)}{run.context.effort ? ` · ${run.context.effort}` : ''}</span>}
           <span className="xs muted">агент {fmtDur((run.agentMs || 0) / 1000)} · ${(run.costUsd || 0).toFixed(2)} · {ago(run.updatedAt)}</span>

@@ -1554,6 +1554,16 @@ test('mrLinksOf и runMrs: MR запуска, без повторов; без с
   assert.deepEqual(runMrs({ key: 'NHQ-1', mrLinks: [{ ref: 'x', url: 'javascript:alert(1)' }] }), []);
 });
 
+test('taskUrl: ссылка на задачу в Jira; не ключ задачи или нет адреса — пусто', async () => {
+  const { taskUrl } = await import('../src/mrlinks.mjs');
+  assert.equal(taskUrl('NHQ-1', 'https://j.example'), 'https://j.example/browse/NHQ-1');
+  assert.equal(taskUrl('NHQ-1', 'https://j.example/'), 'https://j.example/browse/NHQ-1');
+  assert.equal(taskUrl('моя сессия', 'https://j.example'), '');
+  assert.equal(taskUrl('NHQ-1', ''), '');
+  assert.equal(taskUrl('NHQ-1', 'javascript:alert(1)'), '');
+  assert.equal(taskUrl(undefined, undefined), '');
+});
+
 test('pushWaits: незапушенные коммиты и правки без коммита; не у ревью, плана и идущего агента', async () => {
   const { pushWaits } = await import('../src/mrlinks.mjs');
   const repos = [
