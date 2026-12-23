@@ -19,6 +19,12 @@ export function runMrs(run, issues = []) {
   return out;
 }
 
+/** Ссылка на задачу в Jira. Ключ не похож на задачу (подключённая сессия без задачи) или нет адреса Jira — ''. */
+export function taskUrl(key, baseUrl) {
+  const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\//.test(base) && /^[A-Z][A-Z0-9_]*-\d+$/.test(key || '') ? `${base}/browse/${key}` : '';
+}
+
 /**
  * Что в ветках запуска ещё не в GitLab — для карточки «Ждёт пуша» в чате и метки в списке.
  * Ревью и план веток не пушат; у идущего агента коммиты ещё меняются — тогда ничего.

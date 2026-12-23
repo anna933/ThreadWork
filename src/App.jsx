@@ -90,7 +90,7 @@ export default function App() {
       <div className="content">
         {tab === 'board' && <Board state={board} runsByKey={runsByKey} settings={settings?.settings} focus={focus} go={go} />}
         {tab === 'reviews' && <Reviews state={reviews} board={board.data} go={go} runsByKey={runsByKey} />}
-        {tab === 'dev' && <Dev runs={runs} focus={focus} seen={seen} markSeen={markSeen} issues={[...(board.data?.issues || []), ...(reviews.data?.items || [])]} />}
+        {tab === 'dev' && <Dev runs={runs} focus={focus} seen={seen} markSeen={markSeen} jiraBase={settings?.settings?.jira?.baseUrl} issues={[...(board.data?.issues || []), ...(reviews.data?.items || [])]} />}
         {tab === 'time' && <Time go={go} />}
         {tab === 'daily' &&<Daily state={daily} settings={settings?.settings} />}
         {tab === 'settings' && <Settings initial={settings} onSaved={(s) => { setSettings(s); api.refresh(); }} onUi={setSettings} />}
