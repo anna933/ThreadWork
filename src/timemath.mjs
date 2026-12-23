@@ -18,6 +18,22 @@ export function overEstimateMin(task, pendingMin = 0) {
 }
 
 /**
+ * Запас оценки в минутах: оценка − всё списанное в Jira − несписанное в приложении. Без оценки или при исчерпанной — 0.
+ */
+export function estimateRoomMin(task, pendingMin = 0) {
+  const est = Number(task?.est) || 0;
+  if (!(est > 0)) return 0;
+  return Math.max(0, Math.floor((est - (Number(task.spent) || 0)) / 60) - (Number(pendingMin) || 0));
+}
+
+/** Несписанные минуты по задачам из списка времени Claude: { key: мин } — строки округляются вверх, как при списании. */
+export function pendingByKey(pending = []) {
+  const out = {};
+  for (const p of pending) out[p.key] = (out[p.key] || 0) + minutesUp(p.ms);
+  return out;
+}
+
+/**
  * Добивка дня до нормы в пределах оставшейся оценки задач.
  *  normMin    — норма дня (график Tempo, обычно 480);
  *  loggedMin  — { key: мин } уже в Tempo за этот день (мои записи, любые);
@@ -42,7 +58,7 @@ export function planDayFill({ normMin = 480, loggedMin = {}, rowsMin = {}, pendi
     if (!t) { skipped.push({ key, reason: 'нет данных из Jira' }); continue; }
     if (!t.mine) { skipped.push({ key, reason: 'чужая' }); continue; }
     if (!(Number(t.est) > 0)) { skipped.push({ key, reason: 'нет оценки' }); continue; }
-    const room = Math.floor((t.est - (Number(t.spent) || 0)) / 60) - (Number(pendingMin[key]) || 0);
+    const room = estimateRoomMin(t, pendingMin[key]);
     if (room <= 0) { skipped.push({ key, reason: 'оценка исчерпана' }); continue; }
     cands.push({ key, room, w: (Number(loggedMin[key]) || 0) + (Number(rowsMin[key]) || 0) });
   }

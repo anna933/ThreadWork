@@ -3,6 +3,7 @@ import PlanModal from './Plan.jsx';
 import { issueSearchText, matchesQuery } from './search.mjs';
 import { runJobLabel, taskRunOf, planActive, isActive } from './runlabel.mjs';
 import { ClaudeTimeBox, MyKindSelect, kindLabel } from './Time.jsx';
+import { estimateRoomMin, fmtHM, pendingByKey } from './timemath.mjs';
 import { jiraMonoToMd } from './md.mjs';
 import { canAskReview, currentReviewer, reviewMessage } from './slackmsg.mjs';
 import { api, Bar, Chip, Modal, open, fmtDur, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, reviewFindings, reviewerThreads, plural, renderMd, CopyBtn, mdPlainAll } from './ui.jsx';
@@ -25,6 +26,8 @@ const FILTERS = {
   humanTodo: (i) => i.assignedToMe && i.mrs.some((m) => m.author && (m.author.todo.length || m.author.general.length)),
   mismatch: (i) => i.assignedToMe && i.hints.some((h) => h.code !== 'ready_but_conflict'),
   overEstimate: (i) => i.assignedToMe && i.time.over && i.statusCategory !== 'done',
+  // и закрытые тоже: в них, как и в «День до нормы», время списать можно
+  hasRoom: (i, room) => i.assignedToMe && room(i) > 0,
 };
 
 export default function Board({ state, runsByKey, settings, focus, go }) {
@@ -35,6 +38,15 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
   const [startFor, setStartFor] = useState(null);
   const [planOpen, setPlanOpen] = useState(false);
 
+  // несписанное время Claude тоже съест оценку — запас считается за его вычетом, как в «День до нормы»
+  const [pendingMin, setPendingMin] = useState({});
+  useEffect(() => {
+    const upd = (l) => setPendingMin(pendingByKey(l.pending));
+    api.timeList().then(upd);
+    return api.onTime(upd);
+  }, []);
+  const room = (i) => estimateRoomMin(i.time, pendingMin[i.key]);
+
   useEffect(() => { if (focus?.key) setSel(focus.key); if (focus?.plan) setPlanOpen(true); }, [focus]);
 
   if (state.error && !state.data) return <div className="scroll"><div className="err">{state.error}</div></div>;
@@ -43,7 +55,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
 
   const visible = issues.filter((i) => {
     if (onlyMine && !i.assignedToMe) return false;
-    if (stat && !FILTERS[stat](i)) return false;
+    if (stat && !FILTERS[stat](i, room)) return false;
     if (q && !matchesQuery(issueSearchText(i), q)) return false;
     return true;
   });
@@ -58,6 +70,8 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
           <Stat id="humanTodo" n={summary.humanTodo} tone="warn" stat={stat} setStat={setStat}>замечаний людей ждут меня</Stat>
           <Stat id="mismatch" n={summary.mismatch} stat={stat} setStat={setStat}>статус в Jira не совпадает с MR</Stat>
           <Stat id="overEstimate" n={summary.overEstimate} tone="bad" stat={stat} setStat={setStat}>задач сверх оценки</Stat>
+          <Stat id="hasRoom" n={issues.filter((i) => FILTERS.hasRoom(i, room)).length} stat={stat} setStat={setStat}
+            title="Мои задачи, где оценка больше, чем уже списано в Jira плюс несписанное время Claude. Задачи без оценки не входят">задач с запасом для списания</Stat>
         </div>
         <div className="toolbar">
           <input type="search" placeholder="Поиск: ключ, название, статус, исполнитель, MR" title="Несколько слов — ищутся все сразу. Esc — очистить" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQ(''); }} style={{ width: 300 }} />
@@ -85,7 +99,7 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
               <div className="col" key={c.name}>
                 <h4><span>{c.name}</span><span className="count">{list.length}</span></h4>
                 {list.map((i) => (
-                  <Card key={i.key} i={i} sel={sel === i.key} runs={runsByKey[i.key] || []}
+                  <Card key={i.key} i={i} room={stat === 'hasRoom' ? room(i) : 0} sel={sel === i.key} runs={runsByKey[i.key] || []}
                     onOpen={() => setSel(sel === i.key ? null : i.key)} onStart={() => setStartFor(i)} go={go} />
                 ))}
               </div>
@@ -103,15 +117,15 @@ export default function Board({ state, runsByKey, settings, focus, go }) {
   );
 }
 
-function Stat({ id, n, tone, stat, setStat, children }) {
+function Stat({ id, n, tone, stat, setStat, title, children }) {
   return (
-    <button className={`stat ${stat === id ? 'on' : ''}`} onClick={() => setStat(stat === id ? null : id)}>
+    <button className={`stat ${stat === id ? 'on' : ''}`} title={title} onClick={() => setStat(stat === id ? null : id)}>
       <b className={n && tone ? tone : ''}>{n}</b><span className="muted small">{children}</span>
     </button>
   );
 }
 
-function Card({ i, sel, runs, onOpen, onStart, go }) {
+function Card({ i, room, sel, runs, onOpen, onStart, go }) {
   const conflictMrs = i.mrs.filter((m) => m.mine && m.blockers.some((b) => b.code === 'conflict'));
   const waiting = runs.find((r) => r.needsAnswer);
   const activeRun = waiting || runs.find((r) => ['running', 'preparing', 'queued'].includes(r.status)) || runs[0];
@@ -131,7 +145,7 @@ function Card({ i, sel, runs, onOpen, onStart, go }) {
       </div>
       <div className="sum">{i.summary}</div>
       <Bar percent={i.time.percent} over={i.time.over} />
-      <span className={`xs ${i.time.over ? 'bad' : 'muted'}`}>{i.time.label}</span>
+      <span className={`xs ${i.time.over ? 'bad' : 'muted'}`}>{i.time.label}{room > 0 && <span className="ok"> · запас {fmtHM(room)}</span>}</span>
       {i.mrs.length > 0 && (
         <div className="mrs">
           {i.mrs.map((m) => {

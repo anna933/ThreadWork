@@ -16,7 +16,7 @@ PowerShell блокирует `npm.ps1` — всегда `npm.cmd`.
 | Тесты | `npm.cmd test` (node:test, `test/logic.test.cjs`) |
 | Сборка интерфейса | `npx.cmd vite build` |
 | Установщик | `npm.cmd run dist` → `release\ThreadWork Setup <версия>.exe` |
-| Установка (дать пользователю одной строкой) | `Start-Process "D:\Work\ThreadWork\release\ThreadWork Setup 0.1.65.exe"` |
+| Установка (дать пользователю одной строкой) | `Start-Process "D:\Work\ThreadWork\release\ThreadWork Setup 0.1.66.exe"` |
 
 Данные приложения: `%APPDATA%\ThreadWork\` (`settings.json`, `runs.json` — запуски и их логи, `claudeTime.json` — время Claude для Tempo, `secrets.json` — **не читать**).
 

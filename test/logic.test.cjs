@@ -940,6 +940,18 @@ test('minutesUp: время к списанию округляется ввер�
   assert.equal(minutesUp(14 * 60000 + 20000), 15);
 });
 
+test('estimateRoomMin: запас = оценка − списано − несписанное, без оценки и сверх неё — 0', async () => {
+  const { estimateRoomMin, pendingByKey } = await import('../src/timemath.mjs');
+  const h = 3600;
+  assert.equal(estimateRoomMin({ est: 3 * h, spent: 2 * h }), 60);
+  assert.equal(estimateRoomMin({ est: 3 * h, spent: 2 * h }, 45), 15);
+  assert.equal(estimateRoomMin({ est: 3 * h, spent: 2 * h }, 60), 0);
+  assert.equal(estimateRoomMin({ est: 3 * h, spent: 4 * h }), 0);
+  assert.equal(estimateRoomMin({ est: 0, spent: 0 }), 0);
+  assert.equal(estimateRoomMin(undefined), 0);
+  assert.deepEqual(pendingByKey([{ key: 'NHQ-1', ms: 60001 }, { key: 'NHQ-1', ms: 60000 }, { key: 'NHQ-2', ms: 1000 }]), { 'NHQ-1': 3, 'NHQ-2': 1 });
+});
+
 test('planDayFill: добивка до нормы в пределах оценки, чужие и без оценки — мимо', async () => {
   const { planDayFill, overEstimateMin } = await import('../src/timemath.mjs');
   const h = 3600;
