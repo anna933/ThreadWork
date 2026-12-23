@@ -83,7 +83,7 @@ Claude запускается как `claude -p --output-format stream-json --ve
 
 Каждый запуск `claude` в `devrunner` идёт через `createActivityClock`: основной вид — review (ревью, публикация) или development; у новой задачи время до первого Edit/Write — research; время Bash-команд с тестами (`isTestCommand`) переносится в testing. Анализ Open-задач (`planner`) — research поровну на задачи. Итог копится в `timelog` по ключу `задача|дата|вид`. В Tempo уходит только по кнопке на вкладке «Время» (`time:log`): `POST /worklogs` с `issueId` из Jira, `authorAccountId` = я и `attributes: [{ key, value }]` из `matchClaudeAttribute`. Списанная строка переезжает в историю.
 
-День до нормы: `time:day(date, keys)` → норма из `tempo.daySchedule` (`/user-schedule/{accountId}`, иначе `tempo.dayHours`), мои записи за день `tempo.myWorklogs` (`/worklogs/user/{accountId}`), оценка и списанное задач из Jira (`timetracking`). Раскладку считает `planDayFill` (`src/timemath.mjs`) в интерфейсе с учётом правок минут; добивка уходит через `time:log` с `activity: 'fill'` — `POST /worklogs` без атрибута. `time:owners` тоже отдаёт `est`/`spent` — для подсветки «за оценкой» (`overEstimateMin`).
+День до нормы: `time:day(date, keys)` → норма из `tempo.daySchedule` (`/user-schedule/{accountId}`, иначе `tempo.dayHours`), мои записи за день `tempo.myWorklogs` (`/worklogs/user/{accountId}`), оценка и списанное задач из Jira (`timetracking`). Раскладку считает `planDayFill` (`src/timemath.mjs`) в интерфейсе с учётом правок минут; добивка уходит через `time:log` с видом работы строки (`attr:<значение>`), без видов в Tempo — `activity: 'fill'`, `POST /worklogs` без атрибута. `time:owners` тоже отдаёт `est`/`spent` — для подсветки «за оценкой» (`overEstimateMin`).
 
 ## Модели, усилие, лимиты
 

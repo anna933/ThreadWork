@@ -35,19 +35,20 @@ function KindSelect({ value, onChange }) {
 }
 /**
  * Вид работы для моего времени (строка «Залогировать» в карточке): значения атрибута Tempo кроме «Claude AI …».
- * Пусто — Tempo не настроен или других видов нет: тогда ворклог уходит в Jira без вида. Выбор запоминается.
+ * Пусто — Tempo не настроен или других видов нет: тогда ворклог уходит в Jira без вида. Выбор запоминается;
+ * remember={false} — разовый выбор (строка добивки): не запоминается и сам значение не подставляет.
  */
-export function MyKindSelect({ value, onChange }) {
+export function MyKindSelect({ value, onChange, remember = true }) {
   const mine = useKinds().filter((k) => k.activity.startsWith('attr:'));
   useEffect(() => {
-    if (mine.length && !mine.some((k) => k.activity === value)) {
+    if (remember && mine.length && !mine.some((k) => k.activity === value)) {
       const saved = localStorage.getItem('myWorkKind');
       onChange((mine.find((k) => k.activity === saved) || mine[0]).activity);
     }
   }, [mine.length, value]);
   if (!mine.length) return null;
   return (
-    <select title="Вид работы в Tempo" value={value} onChange={(e) => { localStorage.setItem('myWorkKind', e.target.value); onChange(e.target.value); }}>
+    <select title="Вид работы в Tempo" value={value} onChange={(e) => { if (remember) localStorage.setItem('myWorkKind', e.target.value); onChange(e.target.value); }}>
       {mine.map((k) => <option key={k.activity} value={k.activity}>{k.label}</option>)}
     </select>
   );
@@ -174,9 +175,12 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
   const info = loaded?.date === date ? loaded : null; // дату сменили, пока шёл расчёт, — ответ за старый день не показываем
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
-  const [edits, setEdits] = useState({}); // key → { on, minutes }
-  // вид работы добивки: значение атрибута Tempo кроме «Claude AI …» (общий выбор с «Залогировать» в карточке); пусто — запись без вида
+  const [edits, setEdits] = useState({}); // key → { on, minutes, kind }
+  // вид работы добивки: значение атрибута Tempo кроме «Claude AI …» (общий выбор с «Залогировать» в карточке); пусто — запись без вида.
+  // Это вид для всех строк; в строке можно выбрать свой (edits[key].kind), новый общий выбор свои сбрасывает
   const [fillKind, setFillKind] = useState(() => localStorage.getItem('myWorkKind') || '');
+  const hasKinds = useKinds().some((k) => k.activity.startsWith('attr:'));
+  const setAllKinds = (k) => { setFillKind(k); setEdits((x) => Object.fromEntries(Object.entries(x).map(([key, v]) => [key, { ...v, kind: '' }]))); };
 
   const dayRows = pending.filter((p) => p.date === date);
   const rowsMin = {};
@@ -191,7 +195,8 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
   useEffect(() => { setInfo(null); setEdits({}); setErr(''); }, [date]);
 
   const plan = info && planDayFill({ normMin: info.normMin, loggedMin: info.loggedMin, rowsMin, pendingMin, tasks: info.tasks, serviceKey: info.serviceKey });
-  const fillRow = (f) => ({ on: edits[f.key]?.on ?? true, minutes: edits[f.key]?.minutes ?? String(f.minutes) });
+  const fillRow = (f) => ({ on: edits[f.key]?.on ?? true, minutes: edits[f.key]?.minutes ?? String(f.minutes), kind: edits[f.key]?.kind || '' });
+  const rowKind = (f) => fillRow(f).kind || fillKind;
   const fills = plan ? plan.fill.filter((f) => fillRow(f).on && Number(fillRow(f).minutes) >= 1) : [];
   const fillMin = fills.reduce((n, f) => n + Number(fillRow(f).minutes), 0);
   const claudeChosen = dayRows.filter((p) => row(p).on);
@@ -200,7 +205,7 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
   async function logDay() {
     const items = [
       ...claudeChosen.map((p) => { const v = row(p); return { pendingId: p.id, pendingMs: p.ms, key: p.key, date: p.date, activity: p.activity, minutes: Number(v.minutes), description: v.description }; }),
-      ...fills.map((f) => ({ key: f.key, date, activity: fillKind || 'fill', activityLabel: fillKind ? kindLabel(fillKind) : '', minutes: Number(fillRow(f).minutes), description: f.service ? 'Служебное время (ThreadWork)' : 'Работа по задаче (ThreadWork)' })),
+      ...fills.map((f) => ({ key: f.key, date, activity: rowKind(f) || 'fill', activityLabel: rowKind(f) ? kindLabel(rowKind(f)) : '', minutes: Number(fillRow(f).minutes), description: f.service ? 'Служебное время (ThreadWork)' : 'Работа по задаче (ThreadWork)' })),
     ];
     const r = await send(items);
     if (r) await load();
@@ -213,7 +218,7 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         {date === today() && <span className="muted">сегодня</span>}
         <button className="small" disabled={loading || !date} onClick={load}>{loading ? 'Считаю…' : info ? 'Пересчитать' : 'Рассчитать'}</button>
-        <span className="xs muted">недостающее до нормы — записями выбранного вида работы (не «Claude AI …») на мои задачи этого дня, не больше оставшейся оценки</span>
+        <span className="xs muted">недостающее до нормы — записями выбранного в строке вида работы (не «Claude AI …») на мои задачи этого дня, не больше оставшейся оценки</span>
       </div>
       {err && <div className="err">{err}</div>}
       {plan && (
@@ -230,7 +235,7 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
           </div>
           {plan.fill.length > 0 && (
             <table className="timetable">
-              <thead><tr><th /><th>Задача</th><th>Добивка, мин</th><th>Запас оценки</th></tr></thead>
+              <thead><tr><th /><th>Задача</th><th>Добивка, мин</th>{hasKinds && <th>Вид работы</th>}<th>Запас оценки</th></tr></thead>
               <tbody>
                 {plan.fill.map((f) => {
                   const v = fillRow(f);
@@ -242,6 +247,7 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
                         <input type="number" min="0" style={{ width: 70 }} value={v.minutes} onChange={(e) => setEdits((x) => ({ ...x, [f.key]: { ...v, minutes: e.target.value } }))} />
                         {f.room != null && Number(v.minutes) > f.room && <div className="xs bad">больше запаса оценки</div>}
                       </td>
+                      {hasKinds && <td><MyKindSelect remember={false} value={rowKind(f)} onChange={(kind) => setEdits((x) => ({ ...x, [f.key]: { ...v, kind } }))} /></td>}
                       <td className="small">{f.room == null ? <span className="muted">без проверки оценки</span> : <>{fmtMin(f.room)} → останется {fmtMin(Math.max(0, f.room - (Number(v.minutes) || 0)))}</>}</td>
                     </tr>
                   );
@@ -253,7 +259,7 @@ function DayFill({ pending, row, pendingMin, send, busy, go, initialDate }) {
           {plan.skipped.length > 0 && <div className="xs muted" style={{ marginTop: 4 }}>Не добиваются: {plan.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}</div>}
           {(claudeChosen.length > 0 || fills.length > 0) && (
             <div className="manualrow small" style={{ marginTop: 10 }}>
-              {plan.fill.length > 0 && <><span>Вид работы добивки:</span><MyKindSelect value={fillKind} onChange={setFillKind} /></>}
+              {plan.fill.length > 0 && <>{hasKinds && <span>Вид работы для всех строк:</span>}<MyKindSelect value={fillKind} onChange={setAllKinds} /></>}
               <button className="primary" disabled={busy || loading} onClick={logDay}>
                 {busy ? 'Списываю…' : `Списать день в Tempo: Claude ${fmtMin(claudeMin)} + добивка ${fmtMin(fillMin)}`}
               </button>
