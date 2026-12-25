@@ -636,6 +636,22 @@ function isAuthError(text) {
   return /OAuth (access )?token (has )?(expired|been revoked)|Failed to authenticate|Re-?authenticate to continue|Not logged in|Please run \/login|Invalid API key|API Error: 401\b/i.test(String(text || ''));
 }
 
+const TOOL_INSTALL = {
+  glab: 'winget install glab.glab',
+  git: 'winget install Git.Git',
+};
+/**
+ * Понятный текст вместо «spawn glab ENOENT»: программы нет в PATH приложения.
+ * null — ошибка другая. PATH читается при старте, поэтому после установки нужен перезапуск.
+ */
+function missingToolMessage(cmd, err) {
+  if (!err || err.code !== 'ENOENT') return null;
+  const install = TOOL_INSTALL[cmd];
+  return `${cmd} не найден: не установлен или его нет в PATH.`
+    + (install ? ` Установите: ${install}.` : '')
+    + ' После установки полностью перезапустите ThreadWork.';
+}
+
 /** MR, над которыми работает задание запуска (ревью, замечания, конфликт): [{ ref, url }] без повторов, к уже известным. */
 function mrLinksOf(job, known = []) {
   const out = [...(known || [])];
@@ -2110,7 +2126,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, needsMrSearch, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, missingToolMessage, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,

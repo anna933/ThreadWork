@@ -1,5 +1,6 @@
 const { execFile } = require('child_process');
 const store = require('./store.cjs');
+const { missingToolMessage } = require('./logic.cjs');
 
 /** Вызов GitLab API через уже авторизованный glab. */
 function api(endpoint, { method } = {}) {
@@ -8,6 +9,8 @@ function api(endpoint, { method } = {}) {
   return new Promise((resolve, reject) => {
     execFile('glab', args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => {
       if (err) {
+        const missing = missingToolMessage('glab', err);
+        if (missing) return reject(new Error(missing));
         const msg = (stderr || err.message).trim();
         if (/no such host|dial tcp/i.test(msg)) return reject(new Error(`GitLab ${host} недоступен — включён ли VPN?`));
         if (/requested too many times|too many requests|\b429\b/i.test(msg)) return reject(new Error('GitLab ограничил частоту запросов — повторю через пару минут'));

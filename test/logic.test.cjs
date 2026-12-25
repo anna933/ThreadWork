@@ -1802,3 +1802,14 @@ test('reviewAskMode: замечания на решение — с третье�
   assert.equal(L.reviewAskMode({ self: true, rounds: 3, askFindings: true }), false);
   assert.equal(L.reviewAskMode(), false);
 });
+
+test('missingToolMessage: ENOENT — понятный текст с командой установки, прочие ошибки — null', () => {
+  const enoent = Object.assign(new Error('spawn glab ENOENT'), { code: 'ENOENT' });
+  const msg = L.missingToolMessage('glab', enoent);
+  assert.match(msg, /^glab не найден/);
+  assert.match(msg, /winget install glab\.glab/);
+  assert.match(msg, /перезапустите ThreadWork/);
+  assert.doesNotMatch(L.missingToolMessage('node', enoent), /winget/);
+  assert.equal(L.missingToolMessage('glab', Object.assign(new Error('x'), { code: 1 })), null);
+  assert.equal(L.missingToolMessage('glab', null), null);
+});
