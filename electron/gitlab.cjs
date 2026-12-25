@@ -1,14 +1,17 @@
 const { execFile } = require('child_process');
 const store = require('./store.cjs');
 const { missingToolMessage } = require('./logic.cjs');
+const { refreshPath } = require('./envpath.cjs');
 
 /** Вызов GitLab API через уже авторизованный glab. */
 function api(endpoint, { method } = {}) {
   const { host } = store.getSettings().gitlab;
   const args = ['api', ...(host ? ['--hostname', host] : []), ...(method ? ['-X', method] : []), endpoint];
   return new Promise((resolve, reject) => {
-    execFile('glab', args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => {
+    const call = (retried) => execFile('glab', args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => {
       if (err) {
+        // glab поставили после запуска приложения — перечитать PATH из Windows и повторить один раз
+        if (err.code === 'ENOENT' && !retried && refreshPath()) return call(true);
         const missing = missingToolMessage('glab', err);
         if (missing) return reject(new Error(missing));
         const msg = (stderr || err.message).trim();
@@ -20,6 +23,7 @@ function api(endpoint, { method } = {}) {
       if (!stdout.trim()) return resolve(null);
       try { resolve(JSON.parse(stdout)); } catch { reject(new Error('glab вернул не JSON: ' + stdout.slice(0, 200))); }
     });
+    call(false);
   });
 }
 

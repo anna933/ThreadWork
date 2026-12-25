@@ -652,6 +652,35 @@ function missingToolMessage(cmd, err) {
     + ' После установки полностью перезапустите ThreadWork.';
 }
 
+/** Значение из вывода `reg query <ключ> /v Path` (REG_SZ или REG_EXPAND_SZ); '' — значения нет. */
+function parseRegValue(stdout) {
+  const m = String(stdout || '').match(/^\s*\S+\s+REG_(?:EXPAND_)?SZ\s+(.*)$/m);
+  return m ? m[1].trim() : '';
+}
+
+/**
+ * PATH процесса + папки из сохранённых PATH системы и пользователя, которых в нём нет.
+ * Процесс получает PATH при старте от того, кто его запустил (терминал, установщик),
+ * поэтому программа, установленная позже, без этого не находится до перезагрузки Windows.
+ * Порядок текущего PATH сохраняется, %VAR% раскрываются из env.
+ */
+function mergePath(current, saved, env = {}) {
+  const expand = (s) => s.replace(/%([^%]+)%/g, (all, name) => {
+    const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase());
+    return key ? env[key] : all;
+  });
+  const norm = (s) => s.toLowerCase().replace(/[\\/]+$/, '');
+  const parts = String(current || '').split(';').filter(Boolean);
+  const seen = new Set(parts.map(norm));
+  for (const list of saved) {
+    for (const raw of String(list || '').split(';')) {
+      const dir = expand(raw.trim());
+      if (dir && !seen.has(norm(dir))) { seen.add(norm(dir)); parts.push(dir); }
+    }
+  }
+  return parts.join(';');
+}
+
 /** MR, над которыми работает задание запуска (ревью, замечания, конфликт): [{ ref, url }] без повторов, к уже известным. */
 function mrLinksOf(job, known = []) {
   const out = [...(known || [])];
@@ -2126,7 +2155,7 @@ module.exports = {
   effortFor, lastEffort, modelCatalog,
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, needsMrSearch, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
-  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, missingToolMessage, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
+  statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, missingToolMessage, parseRegValue, mergePath, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,

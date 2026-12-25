@@ -7,6 +7,8 @@ function applyTheme(theme) {
 }
 const path = require('path');
 const fs = require('fs');
+// PATH от запустившего процесса может быть старым (установщик, терминал) — дополнить из Windows до первых вызовов glab/git
+require('./envpath.cjs').refreshPath();
 const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');

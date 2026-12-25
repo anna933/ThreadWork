@@ -1813,3 +1813,13 @@ test('missingToolMessage: ENOENT — понятный текст с команд
   assert.equal(L.missingToolMessage('glab', Object.assign(new Error('x'), { code: 1 })), null);
   assert.equal(L.missingToolMessage('glab', null), null);
 });
+
+test('parseRegValue и mergePath: дописать недостающие папки из сохранённого PATH Windows', () => {
+  const out = '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\Users\\u\\AppData\\Local\\Programs\\glab\r\n\r\n';
+  assert.equal(L.parseRegValue(out), '%USERPROFILE%\\bin;C:\\Users\\u\\AppData\\Local\\Programs\\glab');
+  assert.equal(L.parseRegValue('ERROR: The system was unable to find the specified registry key or value.'), '');
+  const merged = L.mergePath('C:\\Windows;C:\\Git\\cmd\\', ['C:\\windows\\;C:\\Git\\cmd', L.parseRegValue(out)], { UserProfile: 'C:\\Users\\u' });
+  assert.equal(merged, 'C:\\Windows;C:\\Git\\cmd\\;C:\\Users\\u\\bin;C:\\Users\\u\\AppData\\Local\\Programs\\glab');
+  assert.equal(L.mergePath('C:\\A', ['', 'c:\\a\\'], {}), 'C:\\A');
+  assert.equal(L.mergePath('C:\\A', ['%NOPE%\\x'], {}), 'C:\\A;%NOPE%\\x');
+});
