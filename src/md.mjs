@@ -27,6 +27,25 @@ export function mdBlocks(text) {
   return out;
 }
 
+/**
+ * Блок кода с находками ревью {"findings":[{severity,file,line,title,body}]} → список для карточек.
+ * Не находки или JSON не разобрался (ответ ещё пишется) → null, блок показывается как код.
+ * Служебное «mr-review [minor]» в начале текста убирается: важность видна меткой. В GitLab уходит исходный текст.
+ */
+export function findingsOf(block) {
+  if (block?.type !== 'code' || !/^(json)?$/i.test(block.lang || '') || !/"findings"/.test(block.text)) return null;
+  let j;
+  try { j = JSON.parse(block.text); } catch { return null; }
+  if (!Array.isArray(j?.findings)) return null;
+  return j.findings.filter((f) => f && (f.title || f.body)).map((f) => ({
+    severity: String(f.severity || '').toLowerCase(),
+    file: String(f.file || ''),
+    line: Number(f.line) || null,
+    title: String(f.title || ''),
+    body: String(f.body || '').replace(/^\s*mr-review\s*\[[^\]\n]*\]\s*/i, ''),
+  }));
+}
+
 /** Моноширинный текст Jira wiki {{x}} → markdown `x` (вне блоков кода). Пересказ задачи часто копирует разметку описания. */
 export function jiraMonoToMd(text) {
   return mdBlocks(text).map((b) => (b.type === 'code'

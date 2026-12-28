@@ -1,5 +1,5 @@
 import React from 'react';
-import { mdBlocks } from './md.mjs';
+import { mdBlocks, findingsOf } from './md.mjs';
 import { splitLinks } from './links.mjs';
 import { ruleScope } from './permrule.mjs';
 
@@ -19,6 +19,9 @@ export function renderMd(text, opts = {}) {
     // блок кода (```powershell …): как есть, моноширинным, с кнопкой «копировать» — команды из ответа копируют целиком
     if (b.type === 'code') {
       flush();
+      // находки ревью приходят JSON-блоком для приложения — человеку показываем карточками
+      const found = findingsOf(b);
+      if (found) { out.push(<FindingsList key={idx} items={found} />); return; }
       out.push(<div key={idx} className={`md-code ${b.lang ? "has-lang" : ""}`}>{b.lang && <span className="md-lang">{b.lang}</span>}<pre><code>{b.text}</code></pre><CopyBtn text={b.text} /></div>);
       return;
     }
@@ -37,6 +40,31 @@ export function renderMd(text, opts = {}) {
   });
   flush();
   return out;
+}
+
+const severityTone = (s) => (['critical', 'major'].includes(s) ? 'bad' : 'warn');
+
+/** Находки ревью в тексте ответа: важность, заголовок, файл и строка, текст замечания. */
+function FindingsList({ items }) {
+  if (!items.length) return <p className="muted">Новых замечаний нет</p>;
+  return (
+    <div className="findings">
+      <div className="small muted">Замечания ревью: {items.length}</div>
+      {items.map((f, i) => {
+        const place = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '';
+        return (
+          <div key={i} className="finding-card">
+            <div className="finding-head">
+              <Chip tone={severityTone(f.severity)}>{f.severity || '—'}</Chip><b>{f.title}</b>
+              <CopyBtn text={[f.title, place, mdPlainAll(f.body)].filter(Boolean).join('\n')} />
+            </div>
+            {place && <div className="finding-place">{place}</div>}
+            {f.body && <div>{renderMd(f.body)}</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 /** Текст строки без markdown-разметки: **жирный**, `код`, _курсив_. */
@@ -348,7 +376,7 @@ export function FindingsAsks({ run, compact = false, go }) {
                 setPicked({ ...picked, [a.ref]: n });
               }} />
               <div style={{ minWidth: 0 }}>
-                <Chip tone={['critical', 'major'].includes(f.severity) ? 'bad' : 'warn'}>{f.severity || '—'}</Chip>
+                <Chip tone={severityTone(f.severity)}>{f.severity || '—'}</Chip>
                 <b>{f.title}</b>{f.file ? <span className="faint xs"> · {f.file}{f.line ? `:${f.line}` : ''}</span> : null}
                 {f.body && <div className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 2 }}>{f.body}</div>}
               </div>
