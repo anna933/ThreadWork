@@ -214,6 +214,13 @@ li:hover > .copyline, p:hover > .copyline, .copyline:focus-visible, .copyline.do
 .qa-opt.on { outline: 2px solid var(--accent); background: var(--accent-bg); }
 .perm-rule-input { font-family: Consolas, 'Cascadia Mono', monospace; }
 .approve-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 3px 0; }
+.findings { margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.finding-card { padding: 8px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; }
+.finding-card p:last-child { margin-bottom: 0; }
+.finding-head { display: flex; gap: 8px; align-items: flex-start; }
+.finding-head b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.finding-card:hover .copyline { opacity: 1; }
+.finding-place { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
 .finding-row { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--border); cursor: pointer; }
 .finding-row:first-of-type { border-top: none; }
 .finding-row input { margin-top: 4px; }

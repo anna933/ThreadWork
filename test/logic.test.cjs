@@ -1554,6 +1554,25 @@ test('mrLinksOf и runMrs: MR запуска, без повторов; без с
   assert.deepEqual(runMrs({ key: 'NHQ-1', mrLinks: [{ ref: 'x', url: 'javascript:alert(1)' }] }), []);
 });
 
+test('findingsOf: JSON находок ревью — карточками; прочий и недописанный код — как есть', async () => {
+  const { mdBlocks, findingsOf } = await import('../src/md.mjs');
+  const json = JSON.stringify({ findings: [
+    { severity: 'Minor', file: '', line: 0, title: 'pinned', body: 'mr-review [minor] Merge first.' },
+    { severity: 'major', file: 'A.cs', line: '12', title: 'null', body: 'See mr-review [x]' },
+    { severity: 'minor', title: '' },
+  ] });
+  const code = mdBlocks('Итог\n```json\n' + json + '\n```').find((b) => b.type === 'code');
+  assert.deepEqual(findingsOf(code), [
+    { severity: 'minor', file: '', line: null, title: 'pinned', body: 'Merge first.' },
+    { severity: 'major', file: 'A.cs', line: 12, title: 'null', body: 'See mr-review [x]' },
+  ]);
+  assert.deepEqual(findingsOf({ type: 'code', lang: 'json', text: '{"findings":[]}' }), []);
+  assert.equal(findingsOf({ type: 'code', lang: 'json', text: json.slice(0, 60) }), null);
+  assert.equal(findingsOf({ type: 'code', lang: 'json', text: '{"a":1}' }), null);
+  assert.equal(findingsOf({ type: 'code', lang: 'js', text: json }), null);
+  assert.equal(findingsOf({ type: 'line', text: json }), null);
+});
+
 test('taskUrl: ссылка на задачу в Jira; не ключ задачи или нет адреса — пусто', async () => {
   const { taskUrl } = await import('../src/mrlinks.mjs');
   assert.equal(taskUrl('NHQ-1', 'https://j.example'), 'https://j.example/browse/NHQ-1');
