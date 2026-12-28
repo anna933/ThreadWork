@@ -1008,6 +1008,48 @@ test('mergedMrFor: ветка после squash-merge не пушится зан
   assert.equal(L.mergedMrFor('aaa', undefined), null);
 });
 
+test('freeTaskBranch: после merge — следующая ветка, открытый MR или ветка без MR — та же', async () => {
+  const pick = (map) => L.freeTaskBranch('NHQ-1-hq', async (b) => map[b] || []);
+  const merged = (iid, at) => ({ iid, state: 'merged', merged_at: at });
+  assert.deepEqual(await pick({}), { branch: 'NHQ-1-hq', merged: null });
+  assert.equal((await pick({ 'NHQ-1-hq': [{ state: 'closed' }] })).branch, 'NHQ-1-hq');
+  assert.equal((await pick({ 'NHQ-1-hq': [merged(1, '2026-12-01T00:00:00Z'), { state: 'opened' }] })).branch, 'NHQ-1-hq');
+  const one = await pick({ 'NHQ-1-hq': [merged(1, '2026-12-01T00:00:00Z'), merged(2, '2026-12-05T00:00:00Z')] });
+  assert.equal(one.branch, 'NHQ-1-hq-2');
+  assert.equal(one.merged.iid, 2, 'последний смерженный');
+  assert.equal(one.merged.branch, 'NHQ-1-hq');
+  const cont = await pick({ 'NHQ-1-hq': [merged(1)], 'NHQ-1-hq-2': [{ state: 'opened' }] });
+  assert.equal(cont.branch, 'NHQ-1-hq-2');
+  assert.equal(cont.merged.iid, 1, 'продолжение второго раунда — всё ещё переоткрытая задача');
+  assert.equal((await pick({ 'NHQ-1-hq': [merged(1)], 'NHQ-1-hq-2': [merged(3)] })).branch, 'NHQ-1-hq-3');
+  await assert.rejects(L.freeTaskBranch('b', async () => { throw new Error('GitLab'); }), /GitLab/);
+});
+
+test('переоткрытая задача: раздел в промптах разработки и плана, старый план — справка', () => {
+  const issue = { key: 'NHQ-1', fields: { summary: 'S' } };
+  const reopened = [{ name: 'hq', url: 'http://mr/810', mergedAt: '2026-12-16T15:00:33.454Z', oldBranch: 'NHQ-1-hq', branch: 'NHQ-1-hq-2', oldWorktree: 'C:\\wt\\hq', extra: ['abc123 fix'] }];
+  const plan = { text: 'PLAN', source: 'jira', at: Date.parse('2026-12-01T00:00:00Z') };
+  const t = P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, plan, reopened });
+  assert.match(t, /## Задача переоткрыта/);
+  assert.match(t, /http:\/\/mr\/810.*новая ветка `NHQ-1-hq-2`.*C:\/wt\/hq/);
+  assert.match(t, /abc123 fix/);
+  assert.match(t, /план прошлого раунда/);
+  assert.ok(t.indexOf('Задача переоткрыта') < t.indexOf('Утверждённый план'));
+  assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, reopened, plan: { ...plan, at: Date.parse('2026-12-28T00:00:00Z') } }), /план прошлого раунда/);
+  assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, reopened: [] }), /переоткрыта/);
+  const p = P.planPrompt({ issue, reopened: [{ ...reopened[0], branch: undefined }] });
+  assert.match(p, /## Задача переоткрыта/);
+  assert.doesNotMatch(p, /Работай только в новой ветке/);
+});
+
+test('issueLines: последний комментарий человека почти целиком, остальные — до 1500', () => {
+  const c = (displayName, ch) => ({ author: { displayName }, body: ch.repeat(5000) });
+  const t = P.issueLines({ fields: { comment: { comments: [c('A', 'x'), c('B', 'y'), c('gitlab', 'z')] } } }).join('\n');
+  assert.equal(t.match(/x+/)[0].length, 1500);
+  assert.equal(t.match(/y+/)[0].length, 5000);
+  assert.equal(t.match(/z+/)[0].length, 1500);
+});
+
 test('unread: новый ответ Claude после последнего открытия чата', async () => {
   const U = await import('../src/unread.mjs');
   const done = { id: 'A@hq', status: 'done', finishedAt: 2000 };

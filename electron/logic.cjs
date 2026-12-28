@@ -927,6 +927,25 @@ function mergedMrFor(headSha, merged) {
 }
 
 /**
+ * Ветка для разработки задачи в одном репозитории. Ветка, чей MR уже смержен, больше не используется: после squash-merge
+ * её коммиты не входят в целевую, и новый MR из неё снова принёс бы их (NHQ-6706, переоткрыта после hq!810).
+ * Поэтому берём первую свободную из KEY-line, KEY-line-2, KEY-line-3…: без MR или с открытым MR.
+ * mrsOf(branch) → MR с этой исходной веткой [{ state, … }]. → { branch, merged } — merged: последний смерженный MR
+ * прошлого раунда (или null) с полем branch.
+ */
+async function freeTaskBranch(base, mrsOf, max = 20) {
+  let merged = null;
+  for (let n = 1; n <= max; n++) {
+    const branch = n === 1 ? base : `${base}-${n}`;
+    const mrs = await mrsOf(branch) || [];
+    const last = mrs.filter((m) => m.state === 'merged').sort((a, b) => (Date.parse(b.merged_at) || 0) - (Date.parse(a.merged_at) || 0))[0];
+    if (!last || mrs.some((m) => m.state === 'opened')) return { branch, merged };
+    merged = { ...last, branch };
+  }
+  throw new Error(`У ветки ${base} уже ${max} смерженных продолжений — проверьте ветки задачи`);
+}
+
+/**
  * Порядок пуша веток задачи: сначала сабмодули, потом репозитории, которые на них ссылаются.
  * Иначе указатель сабмодуля в MR родителя какое-то время смотрит на коммит, которого нет на сервере.
  * gitmodules — { [имя репозитория]: текст его .gitmodules }. Остальной порядок не меняется.
@@ -2156,7 +2175,7 @@ module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, needsMrSearch, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, missingToolMessage, parseRegValue, mergePath, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
-  projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus,
+  projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,

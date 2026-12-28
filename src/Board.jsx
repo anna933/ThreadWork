@@ -349,9 +349,13 @@ function SlackReviewDialog({ i, reviewer, go, onClose, onSent }) {
   );
 }
 
-/** Есть ли у задачи мой MR (я автор в GitLab). Чужие MR кнопки плана и разработки не прячут. */
+/**
+ * Есть ли у задачи мой MR (я автор в GitLab). Чужие MR кнопки плана и разработки не прячут. Смерженный мой MR тоже,
+ * если задача снова открыта или в работе (переоткрыта): разработка пойдёт в новой ветке.
+ */
 function hasMyMr(i) {
-  return i.mrs.some((m) => m.mine);
+  const again = !i.level && !/ready|testing|released/i.test(i.status || '');
+  return i.mrs.some((m) => m.mine && !(m.state === 'merged' && again));
 }
 
 /** Запуск разработки — только для моих задач, которые ещё не дошли до моего MR, ревью или тестирования. */
@@ -767,7 +771,7 @@ function StartDialog({ issue, settings, planRun, onClose, go }) {
           ))}
         </span>
         <span className="muted">Ветки</span>
-        <span className="small">{lines.map((l) => project.branchTemplate.replace('{key}', issue.key).replace('{line}', l)).join(', ') || '—'} · отдельный worktree на репозиторий</span>
+        <span className="small">{lines.map((l) => project.branchTemplate.replace('{key}', issue.key).replace('{line}', l)).join(', ') || '—'} · отдельный worktree на репозиторий; если MR ветки уже смержен — новая ветка (…-2) от свежего origin</span>
         <span className="muted">После</span>
         <span className="small muted">тесты зелёные → коммит → push и MR только по твоей кнопке</span>
         <span className="muted">Оценка</span><span className="small">{issue.time.est ? fmtDur(issue.time.est) : 'нет'}</span>

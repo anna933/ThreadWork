@@ -9,7 +9,7 @@ const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError, missingToolMessage, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi, askQuestions, questionInput, reviewAskMode } = require('./logic.cjs');
 const { refreshPath } = require('./envpath.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -280,7 +280,7 @@ class DevRunner extends EventEmitter {
   startTask(key, lines, repoNames, summary, opts = {}) {
     const r = this.taskRun(key, summary);
     if (opts.model !== undefined) r.model = opts.model || '';
-    const plan = opts.plan?.ok ? { text: opts.plan.text, source: opts.plan.source } : null;
+    const plan = opts.plan?.ok ? { text: opts.plan.text, source: opts.plan.source, at: opts.plan.at } : null;
     // все линии — в одном чате и одной сессии: первая сразу, остальные следом из очереди
     let res = null;
     for (const line of lines) {
@@ -850,15 +850,23 @@ class DevRunner extends EventEmitter {
       }
       const line = job.line || r.line;
       const branch = branchName(project.branchTemplate, r.key, line);
+      const reopened = [];
       for (const name of job.repoNames) {
         const repo = project.repos.find((x) => x.name === name);
-        if (repo) await this.ensureRepo(r, repo, { branch, base: repo.bases?.[line] || line, mode: 'task', line });
+        if (!repo) continue;
+        const base = repo.bases?.[line] || line;
+        // MR прошлого раунда смержен (задача переоткрыта) → новая ветка от свежего origin, старую не продолжаем
+        const free = await freeTaskBranch(branch, (b) => this.mrsOfBranch(repo, b));
+        const old = free.merged ? await this.formerBranch(r, repo, free.merged, base) : null;
+        if (old) this.log(r, { kind: 'info', text: `${repo.name}: ветка ${old.oldBranch} уже смержена (${old.url}) — новая ветка ${free.branch} от origin/${base}${old.extra.length ? `. В старой ветке остались коммиты не из MR: ${old.extra.length}` : ''}` });
+        await this.ensureRepo(r, repo, { branch: free.branch, base, mode: 'task', line });
+        if (old) reopened.push({ ...old, branch: free.branch });
       }
       // план: с кнопки он уже найден; запуск из анализа Open-задач берёт его, если есть
       let plan = job.plan || null;
       if (!plan) {
         const p = await this.findPlan(r.key, issue).catch(() => null);
-        if (p?.ok) plan = { text: p.text, source: p.source };
+        if (p?.ok) plan = { text: p.text, source: p.source, at: p.at };
       }
       if (plan) this.log(r, { kind: 'info', text: `План: ${plan.source === 'jira' ? 'комментарий ThreadWork в Jira' : 'из чата задачи'} — разведку и план Claude заново не составляет` });
       const skill = loadSkill();
@@ -868,7 +876,7 @@ class DevRunner extends EventEmitter {
       if (wiki) this.log(r, { kind: 'info', text: `Вики: ${wiki.dir} — правила фреймворка и знания оттуда${wiki.email ? `; след задачи — коммит в main вики${wiki.push ? ' с пушем' : ' без пуша'}` : '; git user.email в вики не задан — только чтение'}` });
       prompt = prompts.taskPrompt({
         issue, line, repos: r.repos.filter((x) => job.repoNames.includes(x.name) && (x.line || line) === line), dev: settings.dev,
-        skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r), plan,
+        skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r), plan, reopened,
       });
       // сессия задачи уже есть (план, другая линия, подключённая сессия) — продолжаем её: весь контекст в одном месте
     } else if (job.kind === 'conflict' || job.kind === 'threads') {
@@ -886,7 +894,18 @@ class DevRunner extends EventEmitter {
       const wiki = await this.wikiFor(settings);
       r.wikiDir = wiki?.dir || null;
       this.log(r, { kind: 'info', text: `План: только чтение${r.planRepos.length ? ` — код ${r.planRepos.map((x) => x.base ? `${x.name} (origin/${x.base}${x.sha ? ` ${x.sha}` : ''})` : x.name).join(', ')}` : ', локальных клонов нет'}${wiki ? `, вики ${wiki.dir}` : ''}. В Jira план опубликует ThreadWork.` });
-      prompt = prompts.planPrompt({ issue, repos: r.planRepos, line: r.planLine, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
+      // задача переоткрыта: план — только на то, что осталось после смерженного MR (GitLab недоступен — план без этого раздела)
+      const reopened = [];
+      if (project && r.planLine) {
+        for (const p of r.planRepos.filter((x) => x.base)) {
+          const repo = project.repos.find((x) => x.name === p.name);
+          try {
+            const { merged } = await freeTaskBranch(branchName(project.branchTemplate, r.key, r.planLine), (b) => this.mrsOfBranch(repo, b));
+            if (merged) reopened.push({ name: p.name, url: merged.web_url, mergedAt: merged.merged_at, oldBranch: merged.branch });
+          } catch (e) { this.log(r, { kind: 'error', text: `${p.name}: не удалось проверить смерженные MR задачи — ${e.message}` }); }
+        }
+      }
+      prompt = prompts.planPrompt({ reopened, issue, repos: r.planRepos, line: r.planLine, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
     } else if (job.kind === 'review' || job.kind === 'publish') {
       // саморевью в чате задачи: процессы ревью — свои сессии в клонах; сессию задачи возвращаем после них (finish)
       if (r.task) r.heldSession = { sessionId: r.sessionId, cwd: r.cwd, context: r.context };
@@ -1180,6 +1199,22 @@ class DevRunner extends EventEmitter {
     } catch { /* не критично: worktree просто будет виден как неотслеживаемая папка */ }
   }
 
+  /** MR репозитория с исходной веткой branch (любое состояние). */
+  mrsOfBranch(repo, branch) {
+    return gitlab.api(`projects/${encodeURIComponent(repo.gitlab)}/merge_requests?state=all&source_branch=${encodeURIComponent(branch)}&per_page=20`);
+  }
+
+  /** Ветка прошлого раунда со смерженным MR: где она открыта и какие её коммиты в MR не вошли — для промпта. */
+  async formerBranch(r, repo, mr, base) {
+    const repoPath = await this.resolveRepoPath(repo);
+    await git(repoPath, ['fetch', 'origin', base]);
+    const out = await git(repoPath, ['log', '--no-merges', '--format=%h %s', '-20', `refs/heads/${mr.branch}`, '--not', mr.sha, `origin/${base}`]).catch(() => '');
+    return {
+      name: repo.name, url: mr.web_url, mergedAt: mr.merged_at, oldBranch: mr.branch,
+      oldWorktree: await worktreeOf(repoPath, mr.branch), extra: String(out).split('\n').map((x) => x.trim()).filter(Boolean),
+    };
+  }
+
   async ensureRepo(r, repo, { branch, base, mode, line: lineIn }) {
     // worktree линии — в своей папке задачи KEY/<линия> (у подключённой сессии cwd чужой, туда не кладём)
     const line = lineIn || r.line;
@@ -1194,7 +1229,7 @@ class DevRunner extends EventEmitter {
     const keep = (x) => !(x.name === repo.name && (x.line || line) === line);
     const repoPath = await this.resolveRepoPath(repo);
     // где worktree: подпапка папки задачи или внутри клона (Настройки → «worktree разработки внутри клона»)
-    const wt = path.normalize(devWorktreePath({
+    let wt = path.normalize(devWorktreePath({
       inClone: !!store.getSettings().dev.worktreesInClone, root, repoPath, repoName: repo.name, key: r.key, line,
     }));
     // ветка уже открыта в другом worktree этого репозитория (Claude Code, прошлый запуск) — работаем там, а не падаем
@@ -1206,6 +1241,9 @@ class DevRunner extends EventEmitter {
       await git(existing, ['fetch', 'origin', base]).catch(() => {});
       return entry;
     }
+    // в папке уже открыта другая ветка (прошлый раунд переоткрытой задачи) — новый worktree рядом: hq-2, hq-3…
+    const wtBase = wt;
+    for (let n = 2; fs.existsSync(path.join(wt, '.git')) && (await git(wt, ['branch', '--show-current']).catch(() => '')).trim() !== branch; n++) wt = `${wtBase}-${n}`;
     fs.mkdirSync(root, { recursive: true });
     fs.mkdirSync(path.dirname(wt), { recursive: true });
     if (store.getSettings().dev.worktreesInClone) await this.ignoreClaudeWorktrees(repoPath);
@@ -1234,6 +1272,8 @@ class DevRunner extends EventEmitter {
       throw e;
     }
     const entry = { name: repo.name, gitlab: repo.gitlab, repoPath, worktree: wt, branch, base, line, testCommand: repo.testCommand };
+    // worktree прошлой ветки остаётся на диске до удаления запуска
+    r.formerRepos = [...(r.formerRepos || []), ...r.repos.filter((x) => !keep(x) && !x.shared && path.resolve(x.worktree) !== path.resolve(wt))];
     r.repos = r.repos.filter(keep).concat(entry);
     this.log(r, { kind: 'info', text: `${repo.name}: worktree ${wt} на ветке ${branch} (база origin/${base})` });
     return entry;
@@ -1728,7 +1768,7 @@ class DevRunner extends EventEmitter {
     for (const p of r.planRepos || []) {
       if (p.worktree && fs.existsSync(p.path)) await git(p.repoPath, ['worktree', 'remove', '--force', p.path]).catch(() => {});
     }
-    for (const repo of r.repos) {
+    for (const repo of [...r.repos, ...(r.formerRepos || [])]) {
       // чужой worktree (ветка была открыта в Claude Code / другом месте) не трогаем
       if (!repo.shared && fs.existsSync(repo.worktree)) await git(repo.repoPath, ['worktree', 'remove', '--force', repo.worktree]).catch(() => {});
     }
@@ -1740,7 +1780,7 @@ class DevRunner extends EventEmitter {
     if (r.task) {
       const dirs = [
         ...(r.lines || []).map((l) => this.lineRoot(r, l)), this.planRoot(r),
-        ...r.repos.filter((x) => !x.shared).map((x) => path.dirname(x.worktree)),
+        ...[...r.repos, ...(r.formerRepos || [])].filter((x) => !x.shared).map((x) => path.dirname(x.worktree)),
         ...(r.planRepos || []).filter((p) => p.worktree).map((p) => path.dirname(p.path)),
         ...(r.formerDirs || []), r.dir, this.homeOf(r),
       ].filter(Boolean);
