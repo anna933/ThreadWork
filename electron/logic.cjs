@@ -478,6 +478,16 @@ function updateAgents(prev, ev, now = Date.now()) {
 }
 
 /**
+ * Claude уже дал итог хода (result), но процесс `claude -p` ещё жив: он не выходит, пока идёт фоновая команда.
+ * → время итога, или null — ход продолжается (новое действие Claude) либо ещё работают субагенты: их обрывать нельзя.
+ */
+function replyDoneAt(prev, ev, agents, now = Date.now()) {
+  if (ev?.type === 'result') return Object.keys(agents?.running || {}).length ? null : now;
+  if (ev?.type === 'assistant' || ev?.type === 'user') return null;
+  return prev || null;
+}
+
+/**
  * Сведения о сессии Claude Code из её файла: заполнение контекста (по последнему ответу основного агента),
  * стоимость и время работы (последняя запись cost-state).
  */
@@ -2221,6 +2231,6 @@ module.exports = {
   commentLines, reopenInfo, suggestDevLine,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
-  pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, planWaits, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,
+  pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, planWaits, replyDoneAt, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };

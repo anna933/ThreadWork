@@ -9,7 +9,7 @@ const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError, missingToolMessage, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi, askQuestions, questionInput, reviewAskMode } = require('./logic.cjs');
 const { refreshPath } = require('./envpath.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestDevLine, reopenInfo, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestDevLine, reopenInfo, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, replyDoneAt, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -112,6 +112,15 @@ function rmForce(dir) {
     walk(dir);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+/** Сколько ждать обычного выхода Claude после итога, прежде чем завершить процесс ради нового сообщения. */
+const EXIT_GRACE_MS = 3000;
+
+/** Завершить процесс Claude вместе с его командами. */
+function killTree(child) {
+  if (isWin) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+  else child.kill('SIGTERM');
 }
 
 /** Итог одного процесса Claude → статус запуска. */
@@ -241,6 +250,7 @@ class DevRunner extends EventEmitter {
   /** Новое задание запуску; если агент занят — в очередь задачи (сообщение в чат и публикация замечаний не ждут). */
   enqueue(r, job, note) {
     if (ACTIVE.includes(r.status) || r.status === 'queued') {
+      if (job.kind === 'message' && r.replyAt) return this.handoff(r, job, note);
       if (!r.task || ['message', 'publish'].includes(job.kind)) throw new Error(`По ${r.key} агент уже занят (${runJobLabel(r)}) — дождитесь окончания или остановите`);
       (r.queue ||= []).push({ job, note });
       this.log(r, { kind: 'user', text: `${note}\n(в очереди: начну в этом же чате, когда закончится текущая работа)` });
@@ -249,8 +259,29 @@ class DevRunner extends EventEmitter {
     return this.startJob(r, job, note);
   }
 
+  /**
+   * Итог уже есть, а процесс Claude ждёт фоновую команду (бывает, зависшую): сообщение человека важнее —
+   * завершаем процесс вместе с командой и продолжаем ту же сессию. Сообщение идёт первым в очереди.
+   */
+  handoff(r, job, note) {
+    // обычно процесс сам выходит сразу после итога — даём ему дописать файл сессии
+    const wait = Math.max(0, r.replyAt + EXIT_GRACE_MS - Date.now());
+    r.replyAt = null; // второе сообщение подождёт ответа на это
+    (r.queue ||= []).unshift({ job, note, handoff: true });
+    const procs = [...(this.procs.get(r.id) || [])];
+    setTimeout(() => {
+      const alive = procs.filter((c) => this.procs.get(r.id)?.has(c));
+      if (!alive.length) return;
+      this.log(r, { kind: 'info', text: 'Claude уже ответил, но ждал фоновую команду — останавливаю её и отправляю сообщение' });
+      alive.forEach(killTree);
+    }, wait);
+    this.touch(r);
+    return this.summary(r);
+  }
+
   startJob(r, job, note, fromQueue = false) {
     r.pending = job;
+    r.replyAt = null;
     // ответы в чате, пока план не перешёл в разработку, — уточнение плана (инструменты чтения, план в Jira)
     if (job.kind === 'plan') r.planOpen = true;
     else if (['task', 'conflict', 'threads', 'reviewfix'].includes(job.kind)) r.planOpen = false;
@@ -782,7 +813,7 @@ class DevRunner extends EventEmitter {
     if (!r.sessionId) throw new Error('Нет сессии для продолжения — запустите разработку заново');
     const list = (files || []).filter((x) => x && x.data);
     if (!list.length) return this.enqueue(r, { kind: 'message', message }, message);
-    if (ACTIVE.includes(r.status) || r.status === 'queued') throw new Error(`По ${r.key} агент уже занят (${runJobLabel(r)}) — дождитесь окончания или остановите`);
+    if ((ACTIVE.includes(r.status) || r.status === 'queued') && !r.replyAt) throw new Error(`По ${r.key} агент уже занят (${runJobLabel(r)}) — дождитесь окончания или остановите`);
     if (list.length > MAX_ATTACH_COUNT) throw new Error(`Не больше ${MAX_ATTACH_COUNT} файлов за раз`);
     const big = list.find((x) => x.data.byteLength > MAX_ATTACH_BYTES);
     if (big) throw new Error(`Файл ${big.name} больше ${MAX_ATTACH_BYTES / 1024 / 1024} МБ`);
@@ -989,6 +1020,12 @@ class DevRunner extends EventEmitter {
   /** Следующее задание из очереди задачи; агент ждёт ответа — очередь подождёт его. */
   nextQueued(r, status) {
     if (!r.queue?.length) return;
+    // сообщение человека, отправленное после итога, — и есть ответ на вопросы; ошибка хода ему не мешает
+    if (r.queue[0].handoff && status !== 'stopped') {
+      const { job, note } = r.queue.shift();
+      this.startJob(r, job, note);
+      return;
+    }
     if (status !== 'done') { this.dropQueue(r, status); return; }
     if (r.needsAnswer) return;
     const next = r.queue.shift();
@@ -1358,6 +1395,7 @@ class DevRunner extends EventEmitter {
       r.procCount = this.procs.get(r.id).size; // сколько процессов Claude идёт (параллельное ревью — по одному на MR)
       const tag = opts.tag ? `[${opts.tag}] ` : '';
       r.status = 'running';
+      r.replyAt = null;
       const started = Date.now();
       // честный учёт времени Claude: ревью → Code review; разработка → Development,
       // команды с тестами → Testing, новая задача до первой правки файла → Research
@@ -1392,6 +1430,8 @@ class DevRunner extends EventEmitter {
             }
             const ag = updateAgents(r.agents, ev);
             if (ag.finished !== (r.agents?.finished || 0) || Object.keys(ag.running).length !== Object.keys(r.agents?.running || {}).length || ev.parent_tool_use_id) { r.agents = ag; this.touch(r); } else r.agents = ag;
+            // параллельное ревью (tag) — несколько процессов, один ответ ещё не конец работы
+            if (!tag) r.replyAt = replyDoneAt(r.replyAt, ev, r.agents);
           } catch { /* не JSON */ }
           for (const e of parseStreamLine(line)) {
             if (e.kind === 'init') { if (ownSession) r.sessionId = e.sessionId; if (opts.track) opts.track.sessionId = e.sessionId; }
@@ -1417,6 +1457,7 @@ class DevRunner extends EventEmitter {
         const set = this.procs.get(r.id);
         if (set) { set.delete(child); if (!set.size) this.procs.delete(r.id); }
         r.procCount = this.procs.get(r.id)?.size || 0;
+        r.replyAt = null;
         // параллельные процессы одного запуска (ревью нескольких MR) — время по часам считает вызывающий
         if (!opts.timeSink) r.agentMs = (r.agentMs || 0) + (Date.now() - started);
         // процесс Claude закончился — его агенты больше не работают
@@ -1740,10 +1781,7 @@ class DevRunner extends EventEmitter {
     if (!ACTIVE.includes(r.status)) return;
     this.dropQueue(r, 'stopped'); // «Стоп» останавливает и то, что ждало своей очереди
     r.stopRequested = true; // и для подготовки ревью, если процессы ещё не запущены
-    for (const child of this.procs.get(id) || []) {
-      if (isWin) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
-      else child.kill('SIGTERM');
-    }
+    for (const child of this.procs.get(id) || []) killTree(child);
   }
 
   /** Окно консоли с `claude auth login`: вход делает сам человек в браузере, токен хранит Claude Code. */

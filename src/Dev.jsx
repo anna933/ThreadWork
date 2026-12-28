@@ -336,7 +336,9 @@ function RunDetail({ run, issues = [], jiraBase = '' }) {
       return { file: f, name };
     })]);
   };
-  const canSend = !active && run.sessionId && (msg.trim() || files.length);
+  // итог уже есть, Claude ждёт только фоновую команду — писать можно, приложение её остановит
+  const replied = active && !!run.replyAt;
+  const canSend = (!active || replied) && run.sessionId && (msg.trim() || files.length);
   async function send() {
     if (!canSend) return;
     try {
@@ -430,9 +432,9 @@ function RunDetail({ run, issues = [], jiraBase = '' }) {
         {active && (
           <div className="typing">
             <span className="spark">✻</span>
-            <span className="typing-text">{run.status === 'queued' ? 'Claude в очереди' : run.status === 'preparing' ? 'Claude готовит рабочую папку' : live ? live.label : 'Claude думает'}</span>
-            {live?.t ? <span className="faint">{durText(now - live.t)}</span> : null}
-            {turnStart ? <b className="stopwatch" title={`ход идёт с ${clock(turnStart)}`}>{stopwatch(now - turnStart)}</b> : null}
+            <span className="typing-text">{replied ? 'Ответ готов, ещё идёт фоновая команда. Можно писать — она остановится' : run.status === 'queued' ? 'Claude в очереди' : run.status === 'preparing' ? 'Claude готовит рабочую папку' : live ? live.label : 'Claude думает'}</span>
+            {!replied && live?.t ? <span className="faint">{durText(now - live.t)}</span> : null}
+            {!replied && turnStart ? <b className="stopwatch" title={`ход идёт с ${clock(turnStart)}`}>{stopwatch(now - turnStart)}</b> : null}
           </div>
         )}
       </div>
@@ -469,7 +471,7 @@ function RunDetail({ run, issues = [], jiraBase = '' }) {
             if (pickerRef.current?.(e)) return;
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (canSend) send(); }
           }} />
-        <button className="primary" disabled={!canSend} title={active ? 'Claude ещё работает — отправить можно после ответа' : ''} onClick={send}>Отправить</button>
+        <button className="primary" disabled={!canSend} title={replied ? 'Фоновая команда Claude будет остановлена, сообщение продолжит эту же сессию' : active ? 'Claude ещё работает — отправить можно после ответа' : ''} onClick={send}>Отправить</button>
       </div>
       {diff != null && (
         <Modal wide onClose={() => setDiff(null)}>

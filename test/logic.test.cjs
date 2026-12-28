@@ -678,6 +678,14 @@ test('sessionStats: контекст, стоимость и время из фа
   assert.equal(L.sessionStats('').context, null);
 });
 
+test('replyDoneAt: итог есть, процесс ждёт фоновую команду', () => {
+  assert.equal(L.replyDoneAt(null, { type: 'result' }, { running: {} }, 5), 5);
+  assert.equal(L.replyDoneAt(5, { type: 'system' }, { running: {} }, 9), 5);
+  assert.equal(L.replyDoneAt(5, { type: 'assistant' }, { running: {} }, 9), null);
+  assert.equal(L.replyDoneAt(5, { type: 'user' }, { running: {} }, 9), null);
+  assert.equal(L.replyDoneAt(null, { type: 'result' }, { running: { t1: {} } }, 5), null);
+});
+
 test('updateAgents: обычный и фоновый агент, действия внутри агента', () => {
   let a = L.updateAgents(null, { type: 'assistant', message: { content: [
     { type: 'tool_use', id: 't1', name: 'Agent', input: { description: 'Review hq!971', subagent_type: 'general-purpose', run_in_background: true } },
