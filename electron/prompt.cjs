@@ -1,4 +1,5 @@
 // Промпты для Claude Code: новая задача, разрешение конфликта, исправление замечаний.
+const { commentLines } = require('./logic.cjs');
 
 function reposBlock(repos, line) {
   return repos.map((r) => `- ${r.worktree ? `\`${r.name}\` — \`${String(r.worktree).replace(/\\/g, '/')}\`` : `\`${r.name}/\``} — ${r.gitlab}, ветка \`${r.branch}\` от \`origin/${r.base}\`${r.testCommand ? `, тесты: \`${r.testCommand}\`` : ''}`).join('\n');
@@ -115,7 +116,7 @@ function wikiSection({ dir, email, push }, key) {
   return L.join('\n');
 }
 
-/** Описание задачи Jira для промпта: родитель, метки, описание, подзадачи, связи, последние комментарии (последний от человека — почти целиком: там причина переоткрытия). */
+/** Описание задачи Jira для промпта: родитель, метки, описание, подзадачи, связи, все комментарии целиком. */
 function issueLines(issue) {
   const f = issue.fields || {};
   const L = [];
@@ -131,12 +132,8 @@ function issueLines(issue) {
     return o ? `- ${l.outwardIssue ? l.type?.outward : l.type?.inward} ${o.key}: ${o.fields?.summary}` : null;
   }).filter(Boolean);
   if (links.length) L.push('', '## Связанные задачи', ...links);
-  const comments = f.comment?.comments || [];
-  if (comments.length) {
-    L.push('', '## Комментарии в Jira (последние)');
-    const newest = comments.filter((c) => !/^gitlab$/i.test(c.author?.displayName || '')).pop();
-    for (const c of comments.slice(-8)) L.push(`- ${c.author?.displayName}: ${String(c.body).trim().slice(0, c === newest ? 8000 : 1500)}`);
-  }
+  const comments = commentLines(issue);
+  if (comments.length) L.push('', '## Комментарии в Jira (все, от старых к новым)', ...comments);
   return L;
 }
 
@@ -144,9 +141,9 @@ function issueLines(issue) {
  * Разработка задачи по skill threadwork-develop (его текст вкладывается целиком, чтобы работал и без загрузки skill'ов).
  * answers — ответы разработчика на вопросы анализа; model — модель, выбранная анализом; wiki — { dir, email, push } или null.
  * plan — утверждённый план задачи (кнопка «План»): { text, source: 'session'|'jira', at } или null.
- * reopened — смерженные MR прошлого раунда (см. reopenedSection).
+ * reopened — смерженные MR прошлого раунда (см. reopenedSection); reopen — кто переоткрыл и комментарий с причиной (reopenInfo).
  */
-function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, components, plan, reopened }) {
+function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, components, plan, reopened, reopen }) {
   const f = issue.fields || {};
   const L = [];
   L.push(`Разработай задачу Jira ${issue.key}: ${f.summary}`);
@@ -155,8 +152,8 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, comp
   L.push('', '## Рабочее место (каждый репозиторий — отдельный git worktree на ветке задачи; работай по указанному полному пути)', reposBlock(repos, line));
   L.push('Параллельно в других папках работают другие агенты над другими задачами — не трогай ничего вне текущей папки и перечисленных worktree.');
   if (answers?.trim()) L.push('', '## Ответы разработчика на вопросы по задаче', answers.trim(), 'Считай их частью требований (они важнее описания).');
-  if (reopened?.length) L.push('', reopenedSection(reopened, { plan }));
-  if (plan?.text?.trim()) L.push('', planSection(plan));
+  if (reopened?.length || reopen) L.push('', reopenedSection(reopened, { plan, reopen }));
+  if (plan?.text?.trim()) L.push('', planIsOld(plan, reopened, reopen) ? `## План прошлого раунда (только справка)\n${plan.text.trim()}` : planSection(plan));
   if (model) L.push('', `Модель для разработки выбрана анализом задач: ${model}. Модели субагентов по фазам — по матрице models.md, как велит skill.`);
   if (dev.extraInstructions?.trim()) L.push('', '## Дополнительные указания', dev.extraInstructions.trim());
   if (wiki?.dir) L.push('', wikiSection(wiki, issue.key));
@@ -170,24 +167,37 @@ function taskPrompt({ issue, line, repos, dev, skill, answers, model, wiki, comp
   return L.join('\n');
 }
 
+/** План составлен до merge или до переоткрытия — это план уже закрытого раунда. */
+function planIsOld(plan, reopened = [], reopen = null) {
+  return !!plan?.at && plan.at < Math.max(reopen?.at || 0, ...reopened.map((x) => Date.parse(x.mergedAt) || 0));
+}
+
 /**
  * Задача вернулась в работу после merge. reopened — [{ name, url, mergedAt, oldBranch, branch, oldWorktree, extra }] по репозиториям:
  * branch — новая ветка (нет — это план), extra — коммиты старой ветки, которых нет в смерженном MR.
  */
-function reopenedSection(reopened, { plan } = {}) {
-  const L = ['## Задача переоткрыта', 'Прошлый раунд работы уже смержен:'];
+function reopenedSection(reopened = [], { plan, reopen } = {}) {
+  const mergedAt = Math.max(0, ...reopened.map((x) => Date.parse(x.mergedAt) || 0));
+  // переоткрытие раньше последнего merge — это причина уже закрытого раунда
+  const why = reopen && reopen.at >= mergedAt ? reopen : null;
+  const L = ['## Задача переоткрыта'];
+  if (why?.comments.length) {
+    L.push(`Переоткрытие: ${why.by}, ${new Date(why.at).toISOString().slice(0, 16).replace('T', ' ')} UTC. Причина — в комментарии ниже, он приведён полностью. Прочитай его целиком первым делом: это главный источник того, что нужно исправить.`);
+    for (const c of why.comments) L.push('', `<reopen_comment author="${c.author}">`, c.text, '</reopen_comment>', '');
+  }
+  if (reopened.length) L.push('Прошлый раунд работы уже смержен:');
   for (const x of reopened) {
     L.push(`- \`${x.name}\`: ${x.url}${x.mergedAt ? ` (merge ${x.mergedAt})` : ''}, старая ветка \`${x.oldBranch}\`${x.branch ? ` → новая ветка \`${x.branch}\` от свежего origin` : ''}${x.oldWorktree ? `; старый worktree \`${String(x.oldWorktree).replace(/\\/g, '/')}\`` : ''}`);
     if (x.extra?.length) L.push('  Коммиты старой ветки, которых нет в этом MR (нужны ли они — реши по задаче, переноси только через cherry-pick):', ...x.extra.map((c) => `  - ${c}`));
   }
   L.push(
-    '- Причина переоткрытия — в свежих комментариях Jira после merge. Сделай только то, что там осталось или сломано; остальное из описания уже сделано, не переделывай и не откатывай.',
+    '- Сделай каждый пункт, который в комментарии о переоткрытии отмечен как неисправленный или сломанный; то, что там отмечено как рабочее, не переделывай и не откатывай.',
+    '- Прочитай полностью и остальные комментарии после merge: они могут уточнять причину.',
     '- Сначала проверь по свежему коду, что из прошлой работы реально есть: правка могла потеряться при merge или переехать в другой файл.',
     '- Из комментариев непонятно, что именно не так, — задай вопрос строкой «QUESTION: », не угадывай.',
   );
   if (reopened.some((x) => x.branch)) L.push('- Работай только в новой ветке и в worktree из раздела «Рабочее место», даже если раньше в этой сессии работа шла в другой папке. Старую ветку не продолжай, не мержи в новую и не пушь: её коммиты уже в целевой ветке. Нужен новый MR.');
-  const mergedAt = Math.max(0, ...reopened.map((x) => Date.parse(x.mergedAt) || 0));
-  if (plan?.at && plan.at < mergedAt) L.push('- План ниже составлен до merge, это план прошлого раунда: он уже выполнен. Используй его как справку, а фазы составь заново только на то, что осталось.');
+  if (planIsOld(plan, reopened, reopen)) L.push('- План ниже составлен до переоткрытия, это план прошлого раунда. Используй его как справку, а фазы составь заново только на то, что осталось.');
   return L.join('\n');
 }
 
@@ -355,13 +365,13 @@ function reviewWorktreeSection(wt) {
  * TASK_PLAN_START/END; комментарием в Jira его публикует ThreadWork после подтверждения человека, а не сам агент.
  * repos: [{ name, path }] — локальные клоны проекта (только чтение); wiki: { dir } или null.
  */
-function planPrompt({ issue, repos = [], line, wiki, extra, reopened, start = '=== PLAN ===', end = '=== END PLAN ===' }) {
+function planPrompt({ issue, repos = [], line, wiki, extra, reopened, reopen, start = '=== PLAN ===', end = '=== END PLAN ===' }) {
   const f = issue.fields || {};
   const L = [];
   L.push(`Составь план задачи Jira ${issue.key}: ${f.summary}`);
   L.push(`Тип: ${f.issuetype?.name || '-'} · Приоритет: ${f.priority?.name || '-'} · Статус: ${f.status?.name || '-'}`);
   L.push(...issueLines(issue));
-  if (reopened?.length) L.push('', reopenedSection(reopened));
+  if (reopened?.length || reopen) L.push('', reopenedSection(reopened, { reopen }));
   L.push('', '## Что нужно',
     'Только план, без реализации: ничего не создавай и не меняй — ни код, ни документы, ни страницы. Не коммить, не пушь, не пиши в Jira, Confluence и GitLab. План опубликует комментарием к задаче ThreadWork, когда в нём не останется вопросов и человек его подтвердит.',
     'Свежие комментарии в Jira важнее описания (там уточнения аналитиков). Задача может не требовать кода (документ, страница Confluence, анализ, настройка, процесс) — тогда план описывает эту работу, а не код.');

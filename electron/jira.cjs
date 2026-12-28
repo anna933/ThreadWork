@@ -116,7 +116,19 @@ async function searchJql(jql, max = 500) {
 /** Полная информация по задаче для промпта (описание в wiki-разметке через API v2). */
 async function getIssue(key) {
   const q = new URLSearchParams({ fields: 'summary,description,issuetype,priority,status,subtasks,parent,labels,components,fixVersions,comment,issuelinks,timetracking,updated' });
-  return request(`/rest/api/2/issue/${encodeURIComponent(key)}?${q}`);
+  const issue = await request(`/rest/api/2/issue/${encodeURIComponent(key)}?${q}`);
+  // Jira вложила не все комментарии — догружаем: агент должен видеть их целиком
+  const c = issue.fields?.comment;
+  if (c && c.total > (c.comments || []).length) {
+    const all = [];
+    for (;;) {
+      const page = await request(`/rest/api/2/issue/${encodeURIComponent(key)}/comment?startAt=${all.length}&maxResults=100&orderBy=created`);
+      all.push(...(page.comments || []));
+      if (!page.comments?.length || all.length >= page.total) break;
+    }
+    c.comments = all;
+  }
+  return issue;
 }
 
 /**
@@ -158,10 +170,14 @@ function addWorklog(key, seconds, comment, started) {
   return request(`/rest/api/2/issue/${encodeURIComponent(key)}/worklog`, { method: 'POST', body });
 }
 
-/** История изменений задачи (последние 100 записей). */
+/** История изменений задачи, от старых к новым (все страницы: переоткрытие — в конце). */
 async function changelog(key) {
-  const r = await request(`/rest/api/2/issue/${encodeURIComponent(key)}/changelog?maxResults=100`);
-  return r.values || [];
+  const all = [];
+  for (;;) {
+    const r = await request(`/rest/api/2/issue/${encodeURIComponent(key)}/changelog?maxResults=100&startAt=${all.length}`);
+    all.push(...(r.values || []));
+    if (r.isLast !== false || !r.values?.length) return all;
+  }
 }
 
 /** Ворклоги задачи начиная с момента startedAfterMs (комментарии — текстом, API v2). */

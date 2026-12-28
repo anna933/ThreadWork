@@ -9,7 +9,7 @@ const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
 const { isAuthError, missingToolMessage, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi, askQuestions, questionInput, reviewAskMode } = require('./logic.cjs');
 const { refreshPath } = require('./envpath.cjs');
-const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
+const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestDevLine, reopenInfo, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
 const summarizer = require('./summary.cjs');
 
@@ -303,13 +303,39 @@ class DevRunner extends EventEmitter {
     return this.enqueue(r, { kind: 'plan', planLine }, `Составить план задачи${planLine ? ` по линии ${planLine}` : ''}`);
   }
 
-  /** Подсказка линии для плана по тексту задачи: { lines, line, reason }. */
-  async suggestPlanLine(key) {
+  /** Кто и почему переоткрыл задачу (reopenInfo) или null; ошибка истории Jira — запись в чат, комментарии агент всё равно видит. */
+  async reopenOf(key, issue, r) {
+    try { return reopenInfo(issue, await jira.changelog(key)); }
+    catch (e) { if (r) this.log(r, { kind: 'error', text: `Jira: не удалось прочитать историю ${key} — ${e.message}` }); return null; }
+  }
+
+  /**
+   * Предложение линии (hq/dev) для плана и разработки и ветки, которые получатся:
+   * { lines, line, reason, branches: { [линия]: [{ repo, branch, base, merged }] }, reopen, warning }.
+   */
+  async suggestLine(key, forDev = false) {
     const project = projectForIssue(store.getSettings().projects, key);
     const lines = project?.lines || [];
     if (!lines.length) return { lines: [], line: null, reason: '' };
     const issue = await jira.getIssue(key);
-    return { lines, ...suggestPlanLine(issue, lines) };
+    const branches = {};
+    const rounds = {};
+    let warning = '';
+    await Promise.all(lines.flatMap((line) => (project.repos || []).map(async (repo) => {
+      const entry = { repo: repo.name, branch: branchName(project.branchTemplate, key, line), base: repo.bases?.[line] || line, merged: null };
+      (branches[line] ||= []).push(entry);
+      try {
+        const { branch, merged } = await freeTaskBranch(entry.branch, (b) => this.mrsOfBranch(repo, b));
+        entry.branch = branch;
+        if (merged) {
+          entry.merged = { ref: `${repo.name}!${merged.iid}`, url: merged.web_url, branch: merged.branch, mergedAt: merged.merged_at };
+          (rounds[line] ||= []).push(entry.merged);
+        }
+      } catch (e) { warning = `Не удалось проверить MR задачи в GitLab: ${e.message}`; }
+    })));
+    const run = this.runs.get(key);
+    const plan = forDev && run?.planLine && run.planAsk?.text ? { line: run.planLine, at: run.planAsk.at || 0 } : null;
+    return { lines, ...suggestDevLine({ issue, lines, rounds, plan }), branches, reopen: await this.reopenOf(key, issue), warning };
   }
 
   /**
@@ -876,7 +902,7 @@ class DevRunner extends EventEmitter {
       if (wiki) this.log(r, { kind: 'info', text: `Вики: ${wiki.dir} — правила фреймворка и знания оттуда${wiki.email ? `; след задачи — коммит в main вики${wiki.push ? ' с пушем' : ' без пуша'}` : '; git user.email в вики не задан — только чтение'}` });
       prompt = prompts.taskPrompt({
         issue, line, repos: r.repos.filter((x) => job.repoNames.includes(x.name) && (x.line || line) === line), dev: settings.dev,
-        skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r), plan, reopened,
+        skill, answers: job.answers, model: job.model, wiki, components: await this.componentsFor(r), plan, reopened, reopen: await this.reopenOf(r.key, issue, r),
       });
       // сессия задачи уже есть (план, другая линия, подключённая сессия) — продолжаем её: весь контекст в одном месте
     } else if (job.kind === 'conflict' || job.kind === 'threads') {
@@ -905,7 +931,7 @@ class DevRunner extends EventEmitter {
           } catch (e) { this.log(r, { kind: 'error', text: `${p.name}: не удалось проверить смерженные MR задачи — ${e.message}` }); }
         }
       }
-      prompt = prompts.planPrompt({ reopened, issue, repos: r.planRepos, line: r.planLine, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
+      prompt = prompts.planPrompt({ reopened, reopen: await this.reopenOf(r.key, issue, r), issue, repos: r.planRepos, line: r.planLine, wiki, extra: settings.dev.extraInstructions, start: TASK_PLAN_START, end: TASK_PLAN_END });
     } else if (job.kind === 'review' || job.kind === 'publish') {
       // саморевью в чате задачи: процессы ревью — свои сессии в клонах; сессию задачи возвращаем после них (finish)
       if (r.task) r.heldSession = { sessionId: r.sessionId, cwd: r.cwd, context: r.context };

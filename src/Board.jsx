@@ -727,7 +727,16 @@ function StartDialog({ issue, settings, planRun, onClose, go }) {
     api.devFindPlan(issue.key).then((p) => alive && setPlan(p), (e) => alive && setPlan({ ok: false, message: e.message }));
     return () => { alive = false; };
   }, [issue.key, planRun?.status, planRun?.planAsk?.state]);
-  const [lines, setLines] = useState(() => (project?.lines?.length ? [project.lines[0]] : []));
+  // линию (hq/dev) предлагает приложение: по плану, прошлому MR или тексту задачи; человек может выбрать другую
+  const [hint, setHint] = useState(null); // { line, reason, branches, reopen, warning }
+  const [picked, setLines] = useState(null); // выбор человека; null — действует предложение
+  const lines = picked || (hint?.line ? [hint.line] : []);
+  useEffect(() => {
+    let alive = true;
+    api.devSuggestLine(issue.key).then((h) => alive && setHint(h),
+      (e) => alive && setHint({ line: '', reason: `не удалось предложить линию (${e.message}) — выбери hq или dev` }));
+    return () => { alive = false; };
+  }, [issue.key]);
   const [repos, setRepos] = useState(() => new Set((project?.repos || []).filter((r) => r.defaultOn).map((r) => r.name)));
   const [err, setErr] = useState('');
 
@@ -757,7 +766,9 @@ function StartDialog({ issue, settings, planRun, onClose, go }) {
       <h3><span className="key">{issue.key}</span> {issue.summary}</h3>
       <div className="grid2">
         <span className="muted">Целевая ветка</span>
-        <span>{project.lines.map((l) => <Chip key={l} tone={lines.includes(l) ? 'acc' : 'neu'} onClick={() => toggleLine(l)}>{l}</Chip>)}</span>
+        <span>{project.lines.map((l) => <Chip key={l} tone={lines.includes(l) ? 'acc' : 'neu'} onClick={() => toggleLine(l)}>{l}</Chip>)}
+          <div className="xs muted" style={{ marginTop: 4 }}>{!hint ? 'подбираю линию…' : hint.line ? <>Предлагаю <b>{hint.line}</b>: {hint.reason}</> : hint.reason}</div>
+        </span>
         <span className="muted">Репозитории</span>
         <span>
           {project.repos.map((r) => (
@@ -771,7 +782,22 @@ function StartDialog({ issue, settings, planRun, onClose, go }) {
           ))}
         </span>
         <span className="muted">Ветки</span>
-        <span className="small">{lines.map((l) => project.branchTemplate.replace('{key}', issue.key).replace('{line}', l)).join(', ') || '—'} · отдельный worktree на репозиторий; если MR ветки уже смержен — новая ветка (…-2) от свежего origin</span>
+        <span className="small">
+          {!lines.length && '—'}
+          {lines.flatMap((l) => (hint?.branches?.[l] || []).filter((b) => repos.has(b.repo)).map((b) => (
+            <div key={`${l}/${b.repo}`}>{b.repo}: <b>{b.branch}</b> от origin/{b.base}{b.merged && <span className="muted"> · новая, {b.merged.branch} уже смержена ({b.merged.ref})</span>}</div>
+          )))}
+          {hint?.warning && <div className="bad">{hint.warning}</div>}
+        </span>
+        {hint?.reopen?.comments?.length > 0 && <>
+          <span className="muted">Переоткрыта</span>
+          <span className="small">
+            <details>
+              <summary>{hint.reopen.by}, {new Date(hint.reopen.at).toLocaleDateString('ru-RU')} — причина</summary>
+              {hint.reopen.comments.map((c, n) => <pre key={n} style={{ whiteSpace: 'pre-wrap', maxHeight: 240, overflow: 'auto' }}>{c.text}</pre>)}
+            </details>
+          </span>
+        </>}
         <span className="muted">После</span>
         <span className="small muted">тесты зелёные → коммит → push и MR только по твоей кнопке</span>
         <span className="muted">Оценка</span><span className="small">{issue.time.est ? fmtDur(issue.time.est) : 'нет'}</span>

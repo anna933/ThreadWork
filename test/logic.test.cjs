@@ -1034,7 +1034,8 @@ test('переоткрытая задача: раздел в промптах р
   assert.match(t, /http:\/\/mr\/810.*новая ветка `NHQ-1-hq-2`.*C:\/wt\/hq/);
   assert.match(t, /abc123 fix/);
   assert.match(t, /план прошлого раунда/);
-  assert.ok(t.indexOf('Задача переоткрыта') < t.indexOf('Утверждённый план'));
+  assert.match(t, /## План прошлого раунда[^]*PLAN/);
+  assert.doesNotMatch(t, /## Утверждённый план/);
   assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, reopened, plan: { ...plan, at: Date.parse('2026-12-28T00:00:00Z') } }), /план прошлого раунда/);
   assert.doesNotMatch(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, reopened: [] }), /переоткрыта/);
   const p = P.planPrompt({ issue, reopened: [{ ...reopened[0], branch: undefined }] });
@@ -1042,12 +1043,48 @@ test('переоткрытая задача: раздел в промптах р
   assert.doesNotMatch(p, /Работай только в новой ветке/);
 });
 
-test('issueLines: последний комментарий человека почти целиком, остальные — до 1500', () => {
-  const c = (displayName, ch) => ({ author: { displayName }, body: ch.repeat(5000) });
-  const t = P.issueLines({ fields: { comment: { comments: [c('A', 'x'), c('B', 'y'), c('gitlab', 'z')] } } }).join('\n');
-  assert.equal(t.match(/x+/)[0].length, 1500);
-  assert.equal(t.match(/y+/)[0].length, 5000);
-  assert.equal(t.match(/z+/)[0].length, 1500);
+test('issueLines: все комментарии целиком, ни один не обрезан и не пропущен', () => {
+  const comments = Array.from({ length: 12 }, (_, i) => ({ author: { displayName: `U${i}` }, created: '2026-12-25T22:59:01.000+0300', body: `<${i}>${'x'.repeat(20000)}</${i}>` }));
+  const t = P.issueLines({ fields: { comment: { comments } } }).join('\n');
+  for (const c of comments) assert.ok(t.includes(c.body));
+  assert.match(t, /- U0 \(2026-12-25 22:59\): /);
+});
+
+test('reopenInfo: кто переоткрыл и комментарий тестировщика с причиной', () => {
+  const tester = { displayName: 'Tester', accountId: 't' };
+  const h = (created, author, to) => ({ created, author, items: [{ field: 'status', toString: to }] });
+  const c = (created, author, body) => ({ created, author, body });
+  const histories = [h('2026-12-01T10:00:00.000+0300', tester, 'Reopened'), h('2026-12-16T18:01:00.000+0300', { displayName: 'Dev', accountId: 'd' }, 'Ready for testing Stage'), h('2026-12-25T22:59:40.000+0300', tester, 'Reopened')];
+  const iss = (...comments) => ({ fields: { comment: { comments } } });
+  const long = 'причина ' + 'y'.repeat(9000);
+  const r = L.reopenInfo(iss(
+    c('2026-12-01T10:00:00.000+0300', tester, 'старая причина'),
+    c('2026-12-25T22:59:00.000+0300', tester, long),
+    c('2026-12-26T10:00:00.000+0300', { displayName: 'gitlab', accountId: 'g' }, 'commit'),
+    c('2026-12-26T11:00:00.000+0300', { displayName: 'PM', accountId: 'p' }, 'срочно')), histories);
+  assert.equal(r.by, 'Tester');
+  assert.deepEqual(r.comments.map((x) => x.text), [long]);
+  // причину написал другой человек — первый комментарий после перехода
+  assert.equal(L.reopenInfo(iss(c('2026-12-24T10:00:00.000+0300', { displayName: 'A' }, 'до'), c('2026-12-26T10:00:00.000+0300', { displayName: 'B' }, 'после')), histories).comments[0].text, 'после');
+  assert.equal(L.reopenInfo(iss(), histories.slice(1, 2)), null);
+  assert.deepEqual(L.reopenInfo(iss(), [h('2026-12-25T22:59:40.000+0300', tester, 'Открыто повторно')]).comments, []);
+  // в промпте — полностью; причина до последнего merge — уже закрыта
+  const issue = { key: 'NHQ-1', fields: { summary: 'S' } };
+  assert.ok(P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, reopen: r }).includes(long));
+  assert.ok(P.planPrompt({ issue, reopen: r }).includes(long));
+  assert.ok(!P.taskPrompt({ issue, line: 'hq', repos: [], dev: {}, reopen: r, reopened: [{ name: 'hq', url: 'u', oldBranch: 'b', mergedAt: '2026-12-27T00:00:00Z' }] }).includes(long));
+});
+
+test('suggestDevLine: план → линия последнего смерженного MR → текст задачи', () => {
+  const issue = { fields: { summary: '', description: 'merge into dev' } };
+  const lines = ['hq', 'dev'];
+  const rounds = { hq: [{ ref: 'hq!810', mergedAt: '2026-12-16T15:00:00Z' }], dev: [{ ref: 'hq!700', mergedAt: '2026-11-01T00:00:00Z' }] };
+  const s = L.suggestDevLine({ issue, lines, rounds });
+  assert.equal(s.line, 'hq');
+  assert.match(s.reason, /hq!810/);
+  assert.equal(L.suggestDevLine({ issue, lines, rounds, plan: { line: 'dev', at: Date.parse('2026-12-28') } }).line, 'dev');
+  assert.equal(L.suggestDevLine({ issue, lines, rounds, plan: { line: 'dev', at: Date.parse('2026-12-01') } }).line, 'hq', 'план до merge не считается');
+  assert.equal(L.suggestDevLine({ issue, lines }).line, 'dev');
 });
 
 test('unread: новый ответ Claude после последнего открытия чата', async () => {

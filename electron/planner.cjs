@@ -4,7 +4,7 @@ const { spawn } = require('child_process');
 const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const data = require('./data.cjs');
-const { quoteCmdArg, parsePlan, projectForIssue } = require('./logic.cjs');
+const { quoteCmdArg, parsePlan, projectForIssue, commentLines } = require('./logic.cjs');
 const timelog = require('./timelog.cjs');
 
 const isWin = process.platform === 'win32';
@@ -58,8 +58,8 @@ function buildPrompt(issues) {
     }).filter(Boolean);
     if (links.length) L.push(`Связи: ${links.join('; ')}`);
     L.push(String(f.description || '(без описания)').slice(0, 3000));
-    const comments = (f.comment?.comments || []).slice(-3);
-    if (comments.length) L.push('Комментарии:', ...comments.map((c) => `- ${c.author?.displayName}: ${String(c.body || '').slice(0, 600)}`));
+    const comments = commentLines(it);
+    if (comments.length) L.push('Комментарии:', ...comments);
   }
   return L.join('\n');
 }

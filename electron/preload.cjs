@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('api', {
   devFindPlan: call('dev:findPlan'),
   devStartPlan: call('dev:startPlan'),
   devSuggestPlanLine: call('dev:suggestPlanLine'),
+  devSuggestLine: call('dev:suggestLine'),
   devPublishPlan: call('dev:publishPlan'),
   devConflict: call('dev:conflict'),
   devThreads: call('dev:threads'),

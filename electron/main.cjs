@@ -358,7 +358,8 @@ function registerIpc() {
     return runner.startTask(key, lines, repos, summary, { plan });
   });
   handle('dev:startPlan', (key, summary, line) => runner.startPlan(key, summary, line));
-  handle('dev:suggestPlanLine', (key) => runner.suggestPlanLine(key));
+  handle('dev:suggestPlanLine', (key) => runner.suggestLine(key));
+  handle('dev:suggestLine', (key) => runner.suggestLine(key, true));
   handle('dev:publishPlan', async (id, yes, mode) => { const res = await runner.publishPlan(id, !!yes, mode); updateBadge(); return res; });
   handle('dev:conflict', (mr) => runner.resolveConflict(mr));
   handle('dev:threads', (mr, threads, conflict) => runner.fixThreads(mr, threads, conflict));

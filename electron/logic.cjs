@@ -877,6 +877,44 @@ function suggestPlanLine(issue, lines = ['hq', 'dev']) {
   return { line: ls[0], reason: 'по умолчанию — в задаче ветка не указана' };
 }
 
+/** Все комментарии задачи целиком, от старых к новым: «- Имя (дата): текст». Не обрезать — в них причина переоткрытия и уточнения. */
+function commentLines(issue) {
+  return (issue?.fields?.comment?.comments || [])
+    .map((c) => `- ${c.author?.displayName || '?'}${c.created ? ` (${String(c.created).slice(0, 16).replace('T', ' ')})` : ''}: ${String(c.body || '').trim()}`);
+}
+
+/**
+ * Последнее переоткрытие задачи: кто, когда и комментарии с причиной. histories — история Jira (changelog).
+ * Причина — комментарии того, кто переоткрыл (тестировщик), за сутки вокруг перехода; их нет — первый комментарий человека
+ * после перехода, иначе последний до него. → { at, by, comments: [{ author, at, text }] } или null.
+ */
+function reopenInfo(issue, histories) {
+  const moves = (histories || [])
+    .filter((h) => (h.items || []).some((x) => x.field === 'status' && /reopen|re-open|повторно|переоткр/i.test(x.toString || '')))
+    .map((h) => ({ at: Date.parse(h.created) || 0, by: h.author?.displayName || '', id: h.author?.accountId || '' }))
+    .sort((a, b) => a.at - b.at);
+  const last = moves.pop();
+  if (!last) return null;
+  const people = (issue?.fields?.comment?.comments || [])
+    .map((c) => ({ author: c.author?.displayName || '', id: c.author?.accountId || '', at: Date.parse(c.created) || 0, text: String(c.body || '').trim() }))
+    .filter((c) => c.text && !/^gitlab$/i.test(c.author) && !c.text.includes(TASK_PLAN_SIGNATURE));
+  let picked = people.filter((c) => (last.id ? c.id === last.id : c.author === last.by) && Math.abs(c.at - last.at) <= 864e5);
+  if (!picked.length) picked = [people.find((c) => c.at >= last.at) || people[people.length - 1]].filter(Boolean);
+  return { at: last.at, by: last.by, comments: picked.map(({ author, at, text }) => ({ author, at, text })) };
+}
+
+/**
+ * Линия (hq/dev), от которой вести разработку, — предложение, человек может выбрать другую.
+ * 1) линия плана (его фазы и строки кода — от неё), если план не старше merge; 2) куда смержен последний MR задачи;
+ * 3) текст задачи (suggestPlanLine). rounds — { [линия]: [{ ref, mergedAt }] } смерженные MR. → { line, reason }
+ */
+function suggestDevLine({ issue, lines, rounds = {}, plan = null }) {
+  const merged = lines.flatMap((line) => (rounds[line] || []).map((m) => ({ ...m, line, at: Date.parse(m.mergedAt) || 0 }))).sort((a, b) => b.at - a.at)[0];
+  if (plan?.line && lines.includes(plan.line) && !(merged && plan.at < merged.at)) return { line: plan.line, reason: `план задачи составлен по коду ${plan.line}` };
+  if (merged) return { line: merged.line, reason: `прошлый MR задачи (${merged.ref}) смержен по линии ${merged.line}` };
+  return suggestPlanLine(issue, lines);
+}
+
 /** Линия (hq/dev) по целевой ветке MR в настройках репозитория. */
 function lineForTarget(repoCfg, targetBranch) {
   const bases = repoCfg?.bases || {};
@@ -2175,6 +2213,7 @@ module.exports = {
   CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, needsMrSearch, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, missingToolMessage, parseRegValue, mergePath, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
+  commentLines, reopenInfo, suggestDevLine,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
   pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,

@@ -5,15 +5,14 @@ const path = require('path');
 const { app } = require('electron');
 const store = require('./store.cjs');
 const jira = require('./jira.cjs');
-const { quoteCmdArg } = require('./logic.cjs');
+const { quoteCmdArg, commentLines } = require('./logic.cjs');
 
 const inflight = new Map();
 const isWin = process.platform === 'win32';
 
 function buildPrompt(issue, lang) {
   const f = issue.fields || {};
-  const comments = (f.comment?.comments || []).slice(-6)
-    .map((c) => `- ${c.author?.displayName}: ${String(c.body || '').trim().slice(0, 1200)}`).join('\n');
+  const comments = commentLines(issue).join('\n');
   const ru = lang === 'ru';
   return [
     ru
@@ -72,7 +71,7 @@ function runClaude(prompt, model) {
 async function summarize(key, lang = 'ru', force = false) {
   const issue = await jira.getIssue(key);
   const updated = issue.fields.updated || '';
-  const ck = `${key}:${lang}`;
+  const ck = `${key}:${lang}:full`; // full — пересказ по всем комментариям целиком (старый кэш был по обрезанным)
   const cache = store.getState('summaries', {});
   const description = String(issue.fields.description || '').trim();
   if (!force && cache[ck]?.updated === updated) return { summary: cache[ck].text, description, cached: true, updated };
