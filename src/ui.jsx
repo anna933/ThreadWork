@@ -2,6 +2,7 @@ import React from 'react';
 import { mdBlocks, findingsOf } from './md.mjs';
 import { splitLinks } from './links.mjs';
 import { ruleScope } from './permrule.mjs';
+import { planWaits } from './devpick.mjs';
 
 export const api = window.api;
 
@@ -339,7 +340,7 @@ export function OpenAllMrsButton({ mrs }) {
 /** Запуск ждёт меня: вопрос агента, «ставить ли апрув» или «публиковать ли новые замечания». */
 export const pendingAsks = (r) => (r?.approvalAsks || []).filter((a) => a.state === 'ask');
 export const pendingFindings = (r) => (r?.findingAsks || []).filter((a) => a.state === 'ask');
-export const pendingPlan = (r) => r?.planAsk?.state === 'ask';
+export const pendingPlan = planWaits;
 export const pendingPermissions = (r) => (r?.permissionAsks || []).filter((a) => a.state === 'ask');
 export const runWaits = (r) => !!r?.needsAnswer || pendingPermissions(r).length > 0 || pendingAsks(r).length > 0 || pendingFindings(r).length > 0 || pendingPlan(r);
 

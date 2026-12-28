@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, ago } from './ui.jsx';
+import { planWaits } from './devpick.mjs';
 import Board from './Board.jsx';
 import Reviews from './Reviews.jsx';
 import Dev from './Dev.jsx';
@@ -60,7 +61,7 @@ export default function App() {
   const running = runs.filter((r) => ['running', 'preparing', 'queued'].includes(r.status)).length;
   const waiting = runs.filter((r) => r.needsAnswer || (r.approvalAsks || []).some((a) => a.state === 'ask')
     || (r.permissionAsks || []).some((a) => a.state === 'ask')
-    || (r.findingAsks || []).some((a) => a.state === 'ask') || r.planAsk?.state === 'ask').length;
+    || (r.findingAsks || []).some((a) => a.state === 'ask') || planWaits(r)).length;
   const unread = seen ? runs.filter((r) => isUnread(r, seen)).length : 0;
 
   async function refreshAll() {

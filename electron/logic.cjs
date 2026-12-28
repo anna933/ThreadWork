@@ -1387,6 +1387,11 @@ function runJobLabel(r) {
   return r.line || (r.imported ? 'Claude Code' : 'задача');
 }
 
+/** Готовый план ждёт решения о публикации, и по задаче сейчас не работают и разработка по нему не начата — то же, что planWaits в src/devpick.mjs. */
+function planWaits(r) {
+  return r?.planAsk?.state === 'ask' && r.planOpen !== false && !["running", "preparing", "queued"].includes(r.status);
+}
+
 /**
  * Почему по задаче нельзя начать новую разработку: в чате задачи Claude уже работает, в очереди
  * или ждёт ответа. План (его проверяет pickTaskPlan) и ревью коллег не мешают. runs — запуски задачи. → текст причины или null.
@@ -2216,6 +2221,6 @@ module.exports = {
   commentLines, reopenInfo, suggestDevLine,
   projectForIssue, lineForTarget, suggestPlanLine, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus,
   zonedParts, zonedToUtc, dailyWindow, utc, parseQuestions, myOpenThreads, severityCounts, approvalBlockers, parseUsage, NEUTRAL_NOTE, parsePlan, parseFindings,
-  pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,
+  pickInProgress, transitionFormFields, transitionFieldsPayload, transitionMissing, devBusy, planWaits, isColleagueReview, runJobLabel, mergeTaskRuns, NO_DEPLOY, parseComponents, planComponents,
   TASK_PLAN_START, TASK_PLAN_END, extractTaskPlan, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan,
 };

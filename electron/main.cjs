@@ -20,7 +20,7 @@ const planner = require('./planner.cjs');
 const tempo = require('./tempo.cjs');
 const timelog = require('./timelog.cjs');
 const slack = require('./slack.cjs');
-const { projectForIssue, matchSlackUser } = require('./logic.cjs');
+const { projectForIssue, matchSlackUser, planWaits } = require('./logic.cjs');
 const { DevRunner } = require('./devrunner.cjs');
 const { parseDuration, fmtDuration, localTime, localDate, datesBetween, buildTimesheet } = require('./logic.cjs');
 
@@ -66,7 +66,7 @@ function updateBadge() {
   if (!win || win.isDestroyed()) return;
   const waiting = runner.list().filter((r) => r.needsAnswer || (r.approvalAsks || []).some((a) => a.state === 'ask')
     || (r.permissionAsks || []).some((a) => a.state === 'ask')
-    || (r.findingAsks || []).some((a) => a.state === 'ask') || r.planAsk?.state === 'ask').length;
+    || (r.findingAsks || []).some((a) => a.state === 'ask') || planWaits(r)).length;
   win.setOverlayIcon(waiting ? redDot() : null, waiting ? `Claude ждёт ответа: ${waiting}` : '');
   app.setBadgeCount(waiting); // macOS / Linux; на Windows — overlay выше
   if (waiting > lastWaiting && !win.isFocused()) win.flashFrame(true);

@@ -1540,6 +1540,18 @@ test('pickRun: «Разработка» без перехода открывае
   assert.equal(P.waitsForMe({ findingAsks: [{ state: 'done' }] }), false);
 });
 
+test('planWaits: «план: в Jira?» не заслоняет статус, когда разработка уже идёт (NHQ-6886)', async () => {
+  const P = await import('../src/devpick.mjs');
+  const planAsk = { state: 'ask' };
+  for (const f of [P.planWaits, L.planWaits]) {
+    assert.equal(f({ planAsk, planOpen: true, status: 'done' }), true, 'план готов, работы нет');
+    for (const status of ['queued', 'preparing', 'running']) assert.equal(f({ planAsk, planOpen: true, status }), false, status);
+    assert.equal(f({ planAsk, planOpen: false, status: 'done' }), false, 'разработка по плану закончилась');
+    assert.equal(f({ planAsk: { state: 'published' }, planOpen: true, status: 'done' }), false);
+    assert.equal(f({ status: 'done' }), false);
+  }
+});
+
 test('lastTaskPlan: план из более раннего ответа, если последний без плана (NHQ-6986)', () => {
   const plan = `${L.TASK_PLAN_START}\n## Summary\nDo it\n${L.TASK_PLAN_END}`;
   assert.equal(L.lastTaskPlan([`Русский план\n${plan}`, 'Закончился поиск. План выше без изменений.']), '## Summary\nDo it');
