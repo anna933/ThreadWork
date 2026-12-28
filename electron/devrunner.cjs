@@ -371,7 +371,8 @@ class DevRunner extends EventEmitter {
     if (!ask || ask.state !== 'ask') throw new Error('План для публикации не найден');
     if (!yes) {
       ask.state = 'declined';
-      this.log(r, { kind: 'user', text: 'План в Jira не публикую' });
+      // во время работы агента — не сообщением: иначе в чате собьётся отсчёт идущего хода
+      this.log(r, { kind: ACTIVE.includes(r.status) ? 'info' : 'user', text: 'План в Jira не публикую' });
       return ask;
     }
     const body = `${markdownToJiraWiki(ask.text)}\n\n----\n${PLAN_SIGNATURE}`;

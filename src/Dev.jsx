@@ -424,7 +424,8 @@ function RunDetail({ run, issues = [], jiraBase = '' }) {
         <PermissionAsks run={run} />
         <FindingsAsks run={run} />
         <ApprovalAsks run={run} />
-        {!active && <PlanAsk run={run} />}
+        {/* решение о публикации плана можно принять и во время разработки */}
+        {(!active || run.planAsk?.state === 'ask') && <PlanAsk run={run} />}
         {!run.needsAnswer && <PushWait run={run} onPush={act(() => api.devPushMr(run.id))} />}
         {active && (
           <div className="typing">

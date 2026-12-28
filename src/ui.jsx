@@ -428,7 +428,8 @@ export function PlanAsk({ run }) {
           <div className="xs" style={{ marginBottom: 4 }}>✓ {a.replaced ? 'План в Jira заменён' : 'Опубликовано в Jira'}{a.url && <> · <a href="#" onClick={(e) => { e.preventDefault(); open(a.url); }}>открыть комментарий</a></>}</div>
         )}
         {a.state === 'declined' && <div className="xs muted" style={{ marginBottom: 4 }}>В Jira не публиковался</div>}
-        <details open={a.state === 'ask'}>
+        {/* идёт или прошла разработка — текст свёрнут, чтобы не заслонял ход работы */}
+        <details open={pendingPlan(run)}>
           <summary className="xs">Текст для Jira (на английском)</summary>
           {renderMd(a.text)}
         </details>
