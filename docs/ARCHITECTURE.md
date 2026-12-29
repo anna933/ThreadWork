@@ -75,7 +75,7 @@ Claude запускается как `claude -p --output-format stream-json --ve
 
 Отдельный «Разрешить конфликт» — задание `conflict` в сессии задачи с `conflictPrompt`; `dev.conflictModel` / `dev.conflictEffort` — только если сессии ещё нет.
 
-Репозиторий MR: `repoForMr` ищет его в Настройки → Проекты, затем среди сабмодулей описанных репозиториев (`submoduleRepo`); `resolveRepoPath` находит локальный клон сабмодуля по `.gitmodules`.
+Репозиторий MR: `repoForMr` ищет его в Настройки → Проекты, затем среди сабмодулей описанных репозиториев (`submoduleRepo`), затем среди клонов в папке с проектами (`findClone`, `review.reposDir` — как у ревью; линия и база = целевая ветка MR); `resolveRepoPath` находит локальный клон сабмодуля по `.gitmodules`.
 
 Правила тредов (кого резолвить, кому только отвечать) — в [DECISIONS.md](DECISIONS.md).
 
