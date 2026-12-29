@@ -1381,6 +1381,8 @@ class DevRunner extends EventEmitter {
     const ownSession = !opts.tag || !r.task;
     if (ownSession) r.cwd = cwd;
     return Promise.resolve(this.brokerReady).then((broker) => new Promise((resolve) => {
+      // «Стоп» нажали, пока готовилась папка: процесса ещё не было — не стартуем
+      if (r.stopRequested) { resolve({ result: null, code: null, errBuf: '', stopped: true }); return; }
       // неразрешённые правилами действия Claude не отклоняет молча, а спрашивает человека в чате запуска
       const permFile = broker && mode !== 'bypassPermissions' ? this.permConfigFile(r, broker, opts.tag || '') : '';
       if (permFile) args.push('--mcp-config', permFile, '--permission-prompt-tool', PERM_TOOL_FULL);
