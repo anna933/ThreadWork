@@ -650,7 +650,7 @@ export function FixReviewButton({ i, runs = [], go }) {
 }
 
 export function mrForRunner(m, key, summary) {
-  return { key, summary, ref: m.ref, iid: m.iid, projectId: m.projectId, projectPath: m.projectPath, source_branch: m.source_branch, target_branch: m.target_branch, url: m.url };
+  return { key, summary, ref: m.ref, iid: m.iid, projectId: m.projectId, projectPath: m.projectPath, source_branch: m.source_branch, target_branch: m.target_branch, url: m.url, sha: m.sha };
 }
 
 // Усилие (effort) — подписи как в меню Claude

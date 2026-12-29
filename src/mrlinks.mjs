@@ -19,6 +19,21 @@ export function runMrs(run, issues = []) {
   return out;
 }
 
+const ACTIVE = ['queued', 'preparing', 'running'];
+
+/**
+ * Чат ревью для карточки задачи: свой (review:KEY) или другой задачи, если тот же MR ревьюится или ждёт решения там.
+ * Идущее ревью важнее ждущего решения, ждущее — важнее своего законченного. mrs — MR задачи.
+ */
+export function reviewRunFor(runs, key, mrs = []) {
+  const urls = new Set(mrs.map((m) => m.url));
+  const own = runs.find((r) => r.line === 'review' && r.key === key);
+  const all = [own, ...runs.filter((r) => r.line === 'review' && r !== own)].filter(Boolean);
+  const active = (r) => ACTIVE.includes(r.status) && (r === own || (r.reviewUrls || []).some((u) => urls.has(u)));
+  const asks = (r) => [...(r.approvalAsks || []), ...(r.findingAsks || [])].some((a) => a.state === 'ask' && (r === own || urls.has(a.url)));
+  return all.find(active) || all.find(asks) || own || null;
+}
+
 /** Ссылка на задачу в Jira. Ключ не похож на задачу (подключённая сессия без задачи) или нет адреса Jira — ''. */
 export function taskUrl(key, baseUrl) {
   const base = String(baseUrl || '').trim().replace(/\/+$/, '');

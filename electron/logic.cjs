@@ -692,6 +692,37 @@ function mergePath(current, saved, env = {}) {
 }
 
 /** MR, над которыми работает задание запуска (ревью, замечания, конфликт): [{ ref, url }] без повторов, к уже известным. */
+/** GitLab ответил glab кодом 401. */
+function isGitlab401(msg) { return /\b401\b|unauthori[sz]ed/i.test(String(msg || '')); }
+
+/** GitLab ответил 401, но вход в glab рабочий: дело в самом действии, а не во входе. */
+function gitlabDeniedText(msg) {
+  return `GitLab отклонил действие (401), хотя вход в glab рабочий: нет прав или действие уже выполнено. Ответ: ${String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 200)}`;
+}
+
+/**
+ * Один MR бывает у нескольких задач — ревью ему нужно одно. Делит MR нового ревью на todo (запускать) и shared
+ * ([{ ref, id, key, why }]): 'running' — ревью уже идёт или стоит в очереди в другом чате; 'asked' — ревью этого же
+ * коммита (sha) закончено и ждёт решения человека. Новые коммиты после того ревью или sha неизвестен — ревью нужно.
+ * runs — запуски (reviewUrls — MR текущего задания ревью), id — чат, из которого запускают.
+ */
+function splitSharedReviews(mrs, runs, id) {
+  const todo = [];
+  const shared = [];
+  const others = (runs || []).filter((r) => r.id !== id);
+  const runningIn = (r, url) => (['queued', 'preparing', 'running'].includes(r.status) && (r.reviewUrls || []).includes(url))
+    || (r.queue || []).some((q) => q.job?.kind === 'review' && (q.job.mrs || []).some((m) => m.url === url));
+  const askedIn = (r, m) => !!m.sha && [...(r.approvalAsks || []), ...(r.findingAsks || [])]
+    .some((a) => a.state === 'ask' && a.url === m.url && a.sha === m.sha);
+  for (const m of mrs || []) {
+    const running = m.url && others.find((r) => runningIn(r, m.url));
+    const hit = running || (m.url && others.find((r) => askedIn(r, m)));
+    if (hit) shared.push({ ref: m.ref, id: hit.id, key: hit.key, why: running ? 'running' : 'asked' });
+    else todo.push(m);
+  }
+  return { todo, shared };
+}
+
 function mrLinksOf(job, known = []) {
   const out = [...(known || [])];
   const mrs = [...(job?.mrs || []), job?.mr, ...(job?.items || []).map((x) => x?.mr)];
@@ -2218,6 +2249,7 @@ function slackErrorText(method, data = {}) {
 }
 
 module.exports = {
+  isGitlab401, gitlabDeniedText, splitSharedReviews,
   slackPeople, matchSlackUser, slackEscape, slackErrorText,
   createKeyCache, reviewerCandidates, reviewerFieldsPayload,
   TASK_STAGES, stageOfJob, withStage, taskStages, isRateLimit,

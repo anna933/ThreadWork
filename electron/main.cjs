@@ -121,6 +121,9 @@ async function refreshReviews() {
   polling.reviews = true;
   try {
     const r = await data.loadReviews();
+    // апрув уже стоит (поставлен в GitLab или в другом чате) — вопрос о нём больше не висит
+    const approved = r.items.flatMap((i) => i.mrs).filter((m) => m.review?.approved);
+    if (approved.reduce((n, m) => n + runner.closeApprovalAsks(m.url, 'approved', `Апрув на ${m.ref} уже стоит в GitLab — вопрос закрыт`), 0)) updateBadge();
     send('reviews', { ok: true, data: r });
     if (!firstReviews) for (const m of r.fresh.slice(0, 5)) notify(`Новый MR на ревью: ${m.ref}`, `${m.key} ${m.summary} · ${m.authorName}`, { tab: 'reviews' });
     firstReviews = false;

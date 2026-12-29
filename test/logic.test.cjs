@@ -1955,3 +1955,45 @@ test('parseRegValue и mergePath: дописать недостающие пап
   assert.equal(L.mergePath('C:\\A', ['', 'c:\\a\\'], {}), 'C:\\A');
   assert.equal(L.mergePath('C:\\A', ['%NOPE%\\x'], {}), 'C:\\A;%NOPE%\\x');
 });
+
+test('один MR у нескольких задач: второе ревью не запускается', () => {
+  const { splitSharedReviews } = require('../electron/logic.cjs');
+  const hq = { ref: 'hq!1082', url: 'https://g/hq/1082', sha: 'aaa' };
+  const tests = { ref: 'hq.tests!438', url: 'https://g/tests/438', sha: 'bbb' };
+  const running = { id: 'review:NHQ-1', key: 'NHQ-1', status: 'running', reviewUrls: [hq.url] };
+  // идёт в другом чате — пропускаем только этот MR
+  let s = splitSharedReviews([hq, tests], [running], 'review:NHQ-2');
+  assert.deepEqual(s.todo, [tests]);
+  assert.deepEqual(s.shared, [{ ref: 'hq!1082', id: 'review:NHQ-1', key: 'NHQ-1', why: 'running' }]);
+  // свой чат и законченное ревью без вопросов не мешают
+  assert.equal(splitSharedReviews([hq], [running], 'review:NHQ-1').todo.length, 1);
+  assert.equal(splitSharedReviews([hq], [{ ...running, status: 'done' }], 'review:NHQ-2').todo.length, 1);
+  // саморевью в очереди чата задачи
+  s = splitSharedReviews([hq], [{ id: 'NHQ-1', key: 'NHQ-1', status: 'running', queue: [{ job: { kind: 'review', mrs: [hq] } }] }], 'NHQ-2');
+  assert.equal(s.shared[0].why, 'running');
+  // ждёт решения: тот же коммит — не дублируем, новый коммит или неизвестный sha — ревью нужно
+  const asked = { id: 'review:NHQ-1', key: 'NHQ-1', status: 'done', approvalAsks: [{ url: hq.url, sha: 'aaa', state: 'ask' }] };
+  assert.equal(splitSharedReviews([hq], [asked], 'x').shared[0].why, 'asked');
+  assert.equal(splitSharedReviews([{ ...hq, sha: 'ccc' }], [asked], 'x').todo.length, 1);
+  assert.equal(splitSharedReviews([{ ...hq, sha: '' }], [{ ...asked, approvalAsks: [{ url: hq.url, sha: '', state: 'ask' }] }], 'x').todo.length, 1);
+  assert.equal(splitSharedReviews([hq], [{ ...asked, approvalAsks: [{ url: hq.url, sha: 'aaa', state: 'approved' }] }], 'x').todo.length, 1);
+});
+
+test('карточка задачи показывает ревью её MR из чата другой задачи', async () => {
+  const { reviewRunFor } = await import('../src/mrlinks.mjs');
+  const mrs = [{ url: 'u1' }];
+  const own = { key: 'A', line: 'review', status: 'done' };
+  const active = { key: 'B', line: 'review', status: 'running', reviewUrls: ['u1'] };
+  const asks = { key: 'C', line: 'review', status: 'done', approvalAsks: [{ url: 'u1', state: 'ask' }] };
+  assert.equal(reviewRunFor([own, asks, active], 'A', mrs), active);
+  assert.equal(reviewRunFor([own, asks], 'A', mrs), asks);
+  assert.equal(reviewRunFor([own, { ...active, reviewUrls: ['u2'] }], 'A', mrs), own);
+  assert.equal(reviewRunFor([], 'A', mrs), null);
+});
+
+test('401 от GitLab при рабочем входе не выдаётся за «не авторизован»', () => {
+  const { isGitlab401, gitlabDeniedText } = require('../electron/logic.cjs');
+  assert.ok(isGitlab401('glab: 401 Unauthorized (HTTP 401)'));
+  assert.ok(!isGitlab401('glab: 404 Not Found (HTTP 404)'));
+  assert.match(gitlabDeniedText('401 Unauthorized'), /вход в glab рабочий/);
+});

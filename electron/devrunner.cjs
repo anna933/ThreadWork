@@ -7,7 +7,7 @@ const store = require('./store.cjs');
 const jira = require('./jira.cjs');
 const gitlab = require('./gitlab.cjs');
 const prompts = require('./prompt.cjs');
-const { isAuthError, missingToolMessage, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi, askQuestions, questionInput, reviewAskMode } = require('./logic.cjs');
+const { splitSharedReviews, isAuthError, missingToolMessage, mrLinksOf, mergeTaskRuns, runJobLabel, stageOfJob, withStage, taskStages, withAllowRule, rulesFromAllow, parseRule, ruleVariants, validRule, ruleFromAi, askQuestions, questionInput, reviewAskMode } = require('./logic.cjs');
 const { refreshPath } = require('./envpath.cjs');
 const { parseStreamLine, splitToolList, permissionArgs, branchName, projectForIssue, lineForTarget, suggestDevLine, reopenInfo, quoteCmdArg, normalizeRepoUrl, submoduleProjects, pushOrder, mergedMrFor, freeTaskBranch, parseGitStatus, parseQuestions, approvalBlockers, NEUTRAL_NOTE, parseFindings, createActivityClock, updateContext, updateAgents, replyDoneAt, wallClockTime, sessionMeta, sessionStats, sessionToLog, isUnder, reviewWorktreePath, devWorktreePath, resolveWikiDir, effortFor, lastEffort, safeFileName, withAttachments, parseComponents, planComponents, lastTaskPlan, markdownToJiraWiki, TASK_PLAN_START, TASK_PLAN_END, TASK_PLAN_SIGNATURE, findJiraPlan, pickTaskPlan, PERM_TOOL_FULL, permissionMcpConfig, permissionRule, permissionAllowed, isTaskFileEdit, permissionReply, describePermission } = require('./logic.cjs');
 const { startBroker } = require('./permbroker.cjs');
@@ -288,6 +288,9 @@ class DevRunner extends EventEmitter {
     r.kind = job.kind === 'message' && r.planOpen ? 'plan' : job.kind;
     if (r.task) r.stages = withStage(r.stages, stageOfJob(r.kind));
     r.mrLinks = mrLinksOf(job, r.mrLinks); // для кнопки «Открыть MR» в шапке запуска
+    // MR, которые ревьюит это задание: по ним другой чат не запустит второе ревью того же MR
+    r.reviewUrls = job.kind === 'review' ? job.mrs.map((m) => m.url)
+      : job.kind === 'publish' ? (r.findingAsks || []).filter((a) => a.ref === job.ref).map((a) => a.url) : [];
     r.status = 'queued';
     r.error = null;
     r.authError = false;
@@ -504,12 +507,25 @@ class DevRunner extends EventEmitter {
   }
 
   /** Ревью всех MR задачи командой /mr-review с публикацией замечаний. mrs: [{ key, ref, url, projectPath, ... }] */
-  startReview(key, summary, mrs, model, self = false, effort = '') {
+  startReview(key, summary, allMrs, model, self = false, effort = '') {
+    // у MR нескольких задач ревью одно: идущее или ждущее решения в другом чате не дублируем
+    const { todo: mrs, shared } = splitSharedReviews(allMrs, [...this.runs.values()], self ? key : `review:${key}`);
+    const sharedNote = shared.map((s) => `${s.ref} — ${s.why === 'running' ? 'ревью уже идёт' : 'ревью этого коммита ждёт твоего решения'} в чате ${s.key}`).join('; ');
+    if (shared.length && !mrs.length) {
+      const other = this.runs.get(shared[0].id);
+      this.log(other, { kind: 'info', text: `Запрошено ревью из ${key}, второе не запускаю: ${sharedNote}` });
+      return this.summary(other); // интерфейс откроет этот чат
+    }
+    const start = (run, job, note) => {
+      const res = this.enqueue(run, job, note);
+      if (shared.length) this.log(run, { kind: 'info', text: `Не запускаю повторно: ${sharedNote}` });
+      return res;
+    };
     // саморевью — в чате задачи (процессы ревью идут параллельными подсессиями в клонах, их вывод — сюда же)
     if (self) {
       const t = this.taskRun(key, summary);
       t.reviewEffort = effort || '';
-      return this.enqueue(t, { kind: 'review', mrs, model: model || '' },
+      return start(t, { kind: 'review', mrs, model: model || '' },
         `Саморевью (параллельно): ${mrs.map((m) => m.ref).join(', ')} · модель: ${model || 'по умолчанию Claude Code'} · усилие: ${effort || 'по умолчанию Claude Code'}`);
     }
     const id = `review:${key}`;
@@ -521,7 +537,7 @@ class DevRunner extends EventEmitter {
     if (summary) r.summary = summary;
     r.self = !!self;
     r.effort = effort || '';
-    return this.enqueue(r, { kind: 'review', mrs, model: model || '' },
+    return start(r, { kind: 'review', mrs, model: model || '' },
       `${self ? 'Саморевью' : 'Ревью'} (параллельно): ${mrs.map((m) => m.ref).join(', ')} · модель: ${model || 'по умолчанию Claude Code'} · усилие: ${effort || 'по умолчанию Claude Code'}`);
   }
 
@@ -612,16 +628,40 @@ class DevRunner extends EventEmitter {
     const ask = r?.approvalAsks?.find((a) => a.ref === ref);
     if (!ask) throw new Error('Вопрос об апруве не найден');
     if (yes) {
-      await gitlab.api(`projects/${encodeURIComponent(ask.projectPath)}/merge_requests/${ask.iid}/approve`, { method: 'POST' });
+      const base = `projects/${encodeURIComponent(ask.projectPath)}/merge_requests/${ask.iid}`;
+      let already = false;
+      try {
+        await gitlab.api(`${base}/approve`, { method: 'POST' });
+      } catch (e) {
+        // повторный апрув GitLab отклоняет с 401: мой апрув уже стоит — значит, всё сделано
+        const [me, appr] = await Promise.all([gitlab.me(), gitlab.api(`${base}/approvals`)]).catch(() => []);
+        already = !!me && (appr?.approved_by || []).some((a) => a.user?.username === me.username);
+        if (!already) throw e;
+      }
       ask.state = 'approved';
-      this.log(r, { kind: 'user', text: `Апрув поставлен: ${ref}` });
+      this.log(r, { kind: 'user', text: already ? `Апрув уже стоит: ${ref}` : `Апрув поставлен: ${ref}` });
+      this.closeApprovalAsks(ask.url, 'approved', `Апрув на ${ref} поставлен в чате ${r.key} — вопрос закрыт`);
     } else {
       ask.state = 'declined';
       this.log(r, { kind: 'user', text: `Апрув не ставлю: ${ref}` });
       this.pickReviewSession(r, ref);
+      this.closeApprovalAsks(ask.url, 'declined', `Апрув на ${ref} решено не ставить (чат ${r.key}) — вопрос закрыт`);
     }
     this.touch(r);
     return ask;
+  }
+
+  /** Вопрос об апруве MR один на все чаты: ответили в одном (или апрув стоит в GitLab) — закрыть в остальных. */
+  closeApprovalAsks(url, state, text) {
+    let n = 0;
+    for (const r of this.runs.values()) {
+      const asks = (r.approvalAsks || []).filter((a) => a.state === 'ask' && a.url === url);
+      if (!asks.length) continue;
+      for (const a of asks) a.state = state;
+      n += asks.length;
+      this.log(r, { kind: 'info', text });
+    }
+    return n;
   }
 
   /**
@@ -1104,7 +1144,7 @@ class DevRunner extends EventEmitter {
             const findings = parseFindings(out.result?.text);
             if (findings?.length) {
               pending = {
-                ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, round: assets.rounds + 1,
+                ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, sha: mr.sha || '', round: assets.rounds + 1,
                 findings, sessionId: track.sessionId, cwd: target.cwd, worktree: assets.worktree || '', model: job.model || '', state: 'ask',
                 cleanupDir: target.cleanup ? target.cwd : null,
               };
@@ -1133,10 +1173,10 @@ class DevRunner extends EventEmitter {
           try {
             const s = await this.myReviewState(mr, out.result?.text);
             if (s.reasons.length) {
-              r.approvalAsks.push({ ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, state: 'blocked', reasons: s.reasons });
+              r.approvalAsks.push({ ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, sha: mr.sha || '', state: 'blocked', reasons: s.reasons });
               this.log(r, { kind: 'info', text: `[${mr.ref}] апрув не предлагаю: ${s.reasons.join('; ')}` });
             } else if (!s.approvedByMe) {
-              r.approvalAsks.push({ ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, state: 'ask' });
+              r.approvalAsks.push({ ref: mr.ref, url: mr.url, projectPath: mr.projectPath, iid: mr.iid, sha: mr.sha || '', state: 'ask' });
               this.log(r, { kind: 'info', text: `[${mr.ref}] блокирующих замечаний нет — спрашиваю про апрув` });
             }
           } catch (e) { this.log(r, { kind: 'error', text: `[${mr.ref}] не удалось проверить замечания после ревью: ${e.message}` }); }
@@ -1190,10 +1230,10 @@ class DevRunner extends EventEmitter {
         const s = await this.myReviewState(ask, out.result?.text);
         r.approvalAsks = r.approvalAsks.filter((a) => a.ref !== ask.ref || a.state !== 'blocked');
         if (s.reasons.length) {
-          r.approvalAsks.push({ ref: ask.ref, url: ask.url, projectPath: ask.projectPath, iid: ask.iid, state: 'blocked', reasons: s.reasons });
+          r.approvalAsks.push({ ref: ask.ref, url: ask.url, projectPath: ask.projectPath, iid: ask.iid, sha: ask.sha || '', state: 'blocked', reasons: s.reasons });
           this.log(r, { kind: 'info', text: `[${ask.ref}] апрув не предлагаю: ${s.reasons.join('; ')}` });
         } else if (!s.approvedByMe && !r.approvalAsks.some((a) => a.ref === ask.ref)) {
-          r.approvalAsks.push({ ref: ask.ref, url: ask.url, projectPath: ask.projectPath, iid: ask.iid, state: 'ask' });
+          r.approvalAsks.push({ ref: ask.ref, url: ask.url, projectPath: ask.projectPath, iid: ask.iid, sha: ask.sha || '', state: 'ask' });
         }
       } catch { /* не критично */ }
     }

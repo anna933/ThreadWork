@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { api, Chip, open, mrStatus, mrForRunner, RUN_STATUS, SelfReviewButton, OpenAllMrsButton, FixReviewButton, ApprovalAsks, FindingsAsks, ModelPicker, modelName, useReviewChoice, setReviewChoice, TaskReviewModel } from './ui.jsx';
 import { MrBox } from './Board.jsx';
+import { reviewRunFor } from './mrlinks.mjs';
 
 export default function Reviews({ state, board, go, runsByKey = {} }) {
   const [mode, setMode] = useState('review');
@@ -85,7 +86,7 @@ function ReviewQueue({ state, level, go, runsByKey }) {
                   {!i.mrs.length && <span className="xs muted">нет открытых MR</span>}
                 </div>
               </div>
-              <ReviewActions i={i} run={(runsByKey[i.key] || []).find((r) => r.line === 'review')} go={go} />
+              <ReviewActions i={i} run={reviewRunFor(Object.values(runsByKey).flat(), i.key, i.mrs)} go={go} />
             </div>
           );
         })}
@@ -109,15 +110,18 @@ function ReviewQueue({ state, level, go, runsByKey }) {
 
 function ReviewActions({ i, run, go }) {
   const { model, effort } = useReviewChoice(i.key);
-  const busy = run && ['queued', 'preparing', 'running'].includes(run.status);
   const [tone, text] = run ? RUN_STATUS[run.status] || ['neu', run.status] : [];
+  // ревью идёт в чате другой задачи — заняты только его MR, остальные можно запустить
+  const foreign = run && run.key !== i.key;
   const todo = i.mrs.filter(needsReview);
+  const busy = run && ['queued', 'preparing', 'running'].includes(run.status)
+    && (!foreign || todo.every((m) => (run.reviewUrls || []).includes(m.url)));
   const skipped = i.mrs.filter((m) => !needsReview(m)).map((m) => m.ref);
   return (
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
       {run && <FindingsAsks run={run} compact go={go} />}
       {run && <ApprovalAsks run={run} compact />}
-      {run && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude: {text}</Chip>}
+      {run && <Chip tone={tone} onClick={() => go('dev', { id: run.id })}>ревью Claude{foreign ? ` (${run.key})` : ''}: {text}</Chip>}
       {todo.length > 0 && !busy && <TaskReviewModel taskKey={i.key} />}
       {todo.length > 0 ? (
         <button className="small" disabled={busy}

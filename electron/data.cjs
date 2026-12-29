@@ -18,6 +18,7 @@ function mrView(mr, details, ctx) {
     authorUsername: mr.author?.username, authorName: mr.author?.name, updatedAt: mr.updated_at,
     blockers: mr.state === 'opened' ? L.mergeBlockers(mr) : [],
     mine: mr.author?.username === ctx.me,
+    sha: mr.sha || '',
   };
   if (mr.state !== 'opened' || !details || details.error) {
     if (details?.error) v.error = details.error;

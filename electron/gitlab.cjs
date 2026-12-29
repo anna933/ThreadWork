@@ -1,6 +1,6 @@
 const { execFile } = require('child_process');
 const store = require('./store.cjs');
-const { missingToolMessage } = require('./logic.cjs');
+const { missingToolMessage, isGitlab401, gitlabDeniedText } = require('./logic.cjs');
 const { refreshPath } = require('./envpath.cjs');
 
 /** Вызов GitLab API через уже авторизованный glab. */
@@ -17,7 +17,11 @@ function api(endpoint, { method } = {}) {
         const msg = (stderr || err.message).trim();
         if (/no such host|dial tcp/i.test(msg)) return reject(new Error(`GitLab ${host} недоступен — включён ли VPN?`));
         if (/requested too many times|too many requests|\b429\b/i.test(msg)) return reject(new Error('GitLab ограничил частоту запросов — повторю через пару минут'));
-        if (/401|unauthor/i.test(msg)) return reject(new Error(`glab не авторизован на ${host}: glab auth login --hostname ${host}`));
+        if (isGitlab401(msg)) {
+          if (endpoint === 'user') return reject(new Error(`glab не авторизован на ${host}: glab auth login --hostname ${host}`));
+          // 401 бывает и при рабочем входе (повторный апрув, нет прав) — проверяем вход, прежде чем звать человека входить заново
+          return api('user').then(() => reject(new Error(gitlabDeniedText(msg))), reject);
+        }
         return reject(new Error(`glab: ${msg.slice(0, 400)}`));
       }
       if (!stdout.trim()) return resolve(null);
