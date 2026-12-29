@@ -6,6 +6,7 @@ import { runSearchText, matchesQuery } from './search.mjs';
 import { isUnread } from './unread.mjs';
 import { slashQuery, filterSkills } from './skillpick.mjs';
 import { runMrs, taskUrl, pushWaits, submoduleUpdateCmd } from './mrlinks.mjs';
+import { cancelledMessage } from './chatcancel.mjs';
 import { isOthers, pickRun } from './devpick.mjs';
 import { runJobLabel, otherStages } from './runlabel.mjs';
 import { timeChat, clock, durText, stopwatch } from './chattime.mjs';
@@ -296,6 +297,9 @@ function PushWait({ run, onPush }) {
   );
 }
 
+/** Последнее отправленное сообщение каждого запуска — чтобы «Стоп» вернул его в поле ввода, даже если чат переключали. */
+const lastSent = new Map();
+
 function RunDetail({ run, issues = [], jiraBase = '' }) {
   const jiraLink = taskUrl(run.key, jiraBase);
   const [log, setLog] = useState([]);
@@ -341,11 +345,28 @@ function RunDetail({ run, issues = [], jiraBase = '' }) {
   const canSend = (!active || replied) && run.sessionId && (msg.trim() || files.length);
   async function send() {
     if (!canSend) return;
+    const sent = { text: msg.trim(), files, at: Date.now() };
     try {
       const payload = await Promise.all(files.map(async (x) => ({ name: x.name, data: new Uint8Array(await x.file.arrayBuffer()) })));
-      await api.devContinue(run.id, msg.trim(), payload);
+      await api.devContinue(run.id, sent.text, payload);
+      lastSent.set(run.id, sent);
       setMsg(''); setFiles([]);
     } catch (e) { setNote(e.message); }
+  }
+  // «Стоп» вместо «Отправить», пока Claude работает: останавливает его и возвращает сообщение в поле — поправить и отправить снова
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => { if (!active) setStopping(false); }, [active]);
+  async function cancel() {
+    setNote(''); setStopping(true);
+    try {
+      await api.devStop(run.id);
+      const back = cancelledMessage(await api.devLog(run.id), lastSent.get(run.id));
+      lastSent.delete(run.id);
+      if (!back) return;
+      // уже начатый новый текст не затираем
+      setMsg((cur) => cur || back.text);
+      setFiles((cur) => (cur.length ? cur : back.files));
+    } catch (e) { setStopping(false); setNote(e.message); }
   }
 
   const [tone, text] = RUN_STATUS[run.status] || ['neu', run.status];
@@ -471,7 +492,9 @@ function RunDetail({ run, issues = [], jiraBase = '' }) {
             if (pickerRef.current?.(e)) return;
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (canSend) send(); }
           }} />
-        <button className="primary" disabled={!canSend} title={replied ? 'Фоновая команда Claude будет остановлена, сообщение продолжит эту же сессию' : active ? 'Claude ещё работает — отправить можно после ответа' : ''} onClick={send}>Отправить</button>
+        {active && !replied
+          ? <button disabled={stopping} title="Остановить Claude. Твоё последнее сообщение вернётся в поле — можно поправить и отправить снова. Уже сделанные правки файлов не откатываются" onClick={cancel}>{stopping ? 'Останавливаю…' : '■ Стоп'}</button>
+          : <button className="primary" disabled={!canSend} title={replied ? 'Фоновая команда Claude будет остановлена, сообщение продолжит эту же сессию' : ''} onClick={send}>Отправить</button>}
       </div>
       {diff != null && (
         <Modal wide onClose={() => setDiff(null)}>

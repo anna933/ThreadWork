@@ -1672,6 +1672,20 @@ test('findingsOf: JSON находок ревью — карточками; пр�
   assert.equal(findingsOf({ type: 'line', text: json }), null);
 });
 
+test('cancelledMessage: «Стоп» возвращает неотвеченное сообщение, чужую работу — нет', async () => {
+  const { cancelledMessage } = await import('../src/chatcancel.mjs');
+  const f = { name: 'a.png' };
+  const sent = { text: 'не то', files: [f], at: 100 };
+  const old = [{ t: 10, kind: 'user', text: 'раньше' }, { t: 50, kind: 'result', text: 'ответ' }];
+  const mine = { t: 101, kind: 'user', text: 'не то' };
+  assert.deepEqual(cancelledMessage([...old, mine, { t: 102, kind: 'tool', text: '$ dir' }], sent), { text: 'не то', files: [f] });
+  assert.deepEqual(cancelledMessage(old, sent), { text: 'не то', files: [f] });
+  assert.equal(cancelledMessage([...old, mine, { t: 150, kind: 'result', text: 'готово' }], sent), null);
+  assert.equal(cancelledMessage([...old, mine, { t: 160, kind: 'user', text: 'Разработка задачи (hq): hq' }], sent), null);
+  assert.equal(cancelledMessage([...old, mine, { t: 160, kind: 'info', text: 'Из очереди: Разработка' }], sent), null);
+  assert.equal(cancelledMessage(old, undefined), null);
+});
+
 test('taskUrl: ссылка на задачу в Jira; не ключ задачи или нет адреса — пусто', async () => {
   const { taskUrl } = await import('../src/mrlinks.mjs');
   assert.equal(taskUrl('NHQ-1', 'https://j.example'), 'https://j.example/browse/NHQ-1');
