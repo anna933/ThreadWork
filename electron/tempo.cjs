@@ -1,7 +1,7 @@
 // Tempo Timesheets REST API v4: списание времени с атрибутом вида работы («Claude AI Development» и т. п.).
 // Токен — Tempo → Settings → API integration; хранится зашифрованным (safeStorage), как токен Jira.
 const store = require('./store.cjs');
-const { matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody } = require('./logic.cjs');
+const { matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, isTempoTransient, tempoErrorText } = require('./logic.cjs');
 
 function cfg() {
   const token = store.getSecret('tempoToken');
@@ -10,18 +10,53 @@ function cfg() {
   return { base, token };
 }
 
-async function request(path, { method = 'GET', body } = {}) {
+const RETRY_MS = [1000, 3000]; // паузы перед повторами при временном сбое Tempo
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Ошибка запроса; transient — сбой шлюза или сети: для записи неизвестно, сохранилась ли она. */
+function requestError(status, text) {
+  return Object.assign(new Error(tempoErrorText(status, text)), { status, transient: isTempoTransient(status) });
+}
+
+async function requestOnce(path, { method = 'GET', body } = {}) {
   const { base, token } = cfg();
-  const res = await fetch(base + path, {
-    method,
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`Tempo ${res.status}: ${text.slice(0, 300)}`);
-  }
+  let res;
+  try {
+    res = await fetch(base + path, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) { throw requestError(0, e.cause?.code || e.message); }
+  if (!res.ok) throw requestError(res.status, await res.text().catch(() => ''));
   return res.status === 204 ? null : res.json();
+}
+
+/** GET и PUT при временном сбое повторяются (PUT несёт итоговое время, повтор его не удвоит); POST — никогда: возможен дубль. */
+async function request(path, opts = {}) {
+  for (let i = 0; ; i++) {
+    try { return await requestOnce(path, opts); } catch (e) {
+      if (!e.transient || opts.method === 'POST' || i >= RETRY_MS.length) throw e;
+      await sleep(RETRY_MS[i]);
+    }
+  }
+}
+
+/**
+ * Записать ворклог. При временном сбое ответа нет, а запись могла сохраниться: find() ищет её в Tempo.
+ * Нашлась — списание удалось; нет — ошибка говорит, можно ли списывать ещё раз.
+ */
+async function writeWorklog(path, opts, find) {
+  try { return await request(path, opts); } catch (e) {
+    if (!e.transient) throw e;
+    const unknown = `${e.message}. Неизвестно, сохранилась ли запись: проверь в Tempo, прежде чем списывать ещё раз`;
+    if (!find) throw new Error(unknown);
+    await sleep(RETRY_MS[0]);
+    let saved;
+    try { saved = await find(); } catch { throw new Error(unknown); }
+    if (saved) return saved;
+    throw new Error(`${e.message}. В Tempo этой записи не видно — время не списано, попробуй ещё раз через пару минут`);
+  }
 }
 
 let attrCache = null;
@@ -93,7 +128,7 @@ async function myWorklogsRange(accountId, from, to) {
 async function addWorklog({ issueId, accountId, seconds, date, startTime, description, activity }) {
   // добивка дня до нормы — обычная запись без атрибута «Claude AI …»: это не время Claude
   if (activity === 'fill') {
-    return request('/worklogs', {
+    return writeWorklog('/worklogs', {
       method: 'POST',
       body: {
         issueId: Number(issueId), authorAccountId: accountId, timeSpentSeconds: Math.round(seconds),
@@ -106,20 +141,25 @@ async function addWorklog({ issueId, accountId, seconds, date, startTime, descri
   if (!value) throw new Error(`В атрибуте Tempo «${m.name || m.key}» нет значения для «${activity}»`);
   // своя запись в этой задаче за эту дату с тем же видом работы — дописываем время в неё
   const q = new URLSearchParams({ issueId: String(Number(issueId)), from: date, to: date, limit: '1000' });
-  const existing = await request(`/worklogs?${q}`);
-  const same = findMergeableWorklog(existing?.results || [], { issueId, accountId, date, attrKey: m.key, value });
+  const findSame = async () => findMergeableWorklog((await request(`/worklogs?${q}`))?.results || [], { issueId, accountId, date, attrKey: m.key, value });
+  const same = await findSame();
   if (same) {
-    const w = await request(`/worklogs/${same.tempoWorklogId}`, { method: 'PUT', body: mergedWorklogBody(same, { seconds, description }) });
+    const body = mergedWorklogBody(same, { seconds, description });
+    const w = await writeWorklog(`/worklogs/${same.tempoWorklogId}`, { method: 'PUT', body }, async () => {
+      const now = await request(`/worklogs/${same.tempoWorklogId}`);
+      return Number(now?.timeSpentSeconds) === body.timeSpentSeconds ? now : null;
+    });
     return { ...(w || {}), tempoWorklogId: w?.tempoWorklogId || same.tempoWorklogId, merged: true };
   }
-  return request('/worklogs', {
+  // до отправки такой записи не было, поэтому найденная после сбоя — наша
+  return writeWorklog('/worklogs', {
     method: 'POST',
     body: {
       issueId: Number(issueId), authorAccountId: accountId, timeSpentSeconds: Math.round(seconds),
       startDate: date, startTime: startTime || '09:00:00', description: description || '',
       attributes: [{ key: m.key, value }],
     },
-  });
+  }, findSame);
 }
 
-module.exports = { check, reset, claudeAttribute, activities, addWorklog, daySchedule, myWorklogs, scheduleRange, myWorklogsRange };
+module.exports = { check, reset, claudeAttribute, activities, addWorklog, daySchedule, myWorklogs, scheduleRange, myWorklogsRange, RETRY_MS };

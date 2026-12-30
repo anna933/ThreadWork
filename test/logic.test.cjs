@@ -1997,3 +1997,67 @@ test('401 от GitLab при рабочем входе не выдаётся з�
   assert.ok(!isGitlab401('glab: 404 Not Found (HTTP 404)'));
   assert.match(gitlabDeniedText('401 Unauthorized'), /вход в glab рабочий/);
 });
+
+test('tempoErrorText: без HTML шлюза, из JSON — только сообщения', () => {
+  assert.equal(L.tempoErrorText(502, '<!DOCTYPE HTML PUBLIC "x"><HTML>'), 'Tempo временно недоступен (502)');
+  assert.equal(L.tempoErrorText(403, '<html><body>no</body></html>'), 'Tempo 403');
+  assert.equal(L.tempoErrorText(400, '{"errors":[{"message":"Bad date"}]}'), 'Tempo 400: Bad date');
+  assert.equal(L.tempoErrorText(401, 'Unauthorized'), 'Tempo 401: Unauthorized');
+  assert.ok(!L.isTempoTransient(500) && L.isTempoTransient(0));
+});
+
+test('tempo.addWorklog: после 502 проверяет запись и не списывает дважды', async (t) => {
+  const storePath = require.resolve('../electron/store.cjs');
+  const tempoPath = require.resolve('../electron/tempo.cjs');
+  const old = { store: require.cache[storePath], tempo: require.cache[tempoPath], fetch: global.fetch };
+  t.after(() => {
+    global.fetch = old.fetch;
+    for (const [p, m] of [[storePath, old.store], [tempoPath, old.tempo]]) { if (m) require.cache[p] = m; else delete require.cache[p]; }
+  });
+  require.cache[storePath] = { id: storePath, filename: storePath, loaded: true, exports: { getSecret: () => 'x', getSettings: () => ({}) } };
+  delete require.cache[tempoPath];
+  const tempo = require('../electron/tempo.cjs');
+  tempo.RETRY_MS.fill(0);
+
+  const attrs = { results: [{ key: '_A_', name: 'Activity', type: 'STATIC_LIST', values: ['ClaudeAIResearch', 'ClaudeAICodereview', 'ClaudeAIDevelopment', 'ClaudeAITesting'],
+    names: { ClaudeAIResearch: 'Claude AI Research', ClaudeAICodereview: 'Claude AI Code review', ClaudeAIDevelopment: 'Claude AI Development', ClaudeAITesting: 'Claude AI Testing' } }] };
+  let log, calls, onWrite, listDown;
+  const reply = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+  global.fetch = async (url, { method, body }) => {
+    const path = String(url).replace('https://api.tempo.io/4', '');
+    calls.push(method);
+    if (path.startsWith('/work-attributes')) return reply(200, attrs);
+    if (method !== 'GET') return onWrite(method, JSON.parse(body));
+    if (listDown && calls.some((c) => c !== 'GET')) return reply(502, '<HTML>');
+    return reply(200, /^\/worklogs\/\d+/.test(path) ? log[0] : { results: log });
+  };
+  const save = (b) => { log = [{ tempoWorklogId: 7, issue: { id: b.issueId }, author: { accountId: 'me' }, startDate: b.startDate, timeSpentSeconds: b.timeSpentSeconds, attributes: { values: b.attributes } }]; };
+  const start = (write, prev = []) => { log = prev; calls = []; onWrite = write; listDown = false; };
+  const item = { issueId: 1, accountId: 'me', seconds: 360, date: '2026-12-30', description: 'r', activity: 'review' };
+  const count = (m) => calls.filter((c) => c === m).length;
+
+  start((m, b) => { save(b); return reply(502, '<HTML>'); }); // POST сохранился, ответ потерян
+  assert.equal((await tempo.addWorklog(item)).tempoWorklogId, 7);
+  assert.equal(count('POST'), 1);
+
+  start(() => reply(502, '<HTML>')); // POST не сохранился
+  await assert.rejects(tempo.addWorklog(item), /\(502\).*время не списано/);
+  assert.equal(count('POST'), 1);
+
+  start(() => { listDown = true; return reply(502, '<HTML>'); }); // проверить не удалось
+  await assert.rejects(tempo.addWorklog(item), /Неизвестно, сохранилась ли запись/);
+
+  start((m, b) => { save(b); return reply(502, '<HTML>'); });
+  save({ issueId: 1, startDate: item.date, timeSpentSeconds: 600, attributes: [{ key: '_A_', value: 'ClaudeAICodereview' }] });
+  const w = await tempo.addWorklog(item); // PUT: повторы не удваивают время
+  assert.equal(w.merged, true);
+  assert.equal(log[0].timeSpentSeconds, 960);
+  assert.equal(count('PUT'), 3);
+
+  start(() => reply(502, '<HTML>'));
+  await assert.rejects(tempo.addWorklog({ ...item, activity: 'fill' }), /Неизвестно/);
+  assert.equal(count('POST'), 1);
+
+  start(() => reply(400, '{"errors":[{"message":"Bad"}]}'));
+  await assert.rejects(tempo.addWorklog(item), { message: 'Tempo 400: Bad' });
+});

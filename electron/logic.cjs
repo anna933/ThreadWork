@@ -1678,6 +1678,22 @@ function activityValue(m, activity) {
   return (m?.options || []).some((o) => o.value === v) ? v : null;
 }
 
+/** Временный сбой Tempo: шлюз (502/503/504) или сеть (0) — ответа самого Tempo нет. */
+function isTempoTransient(status) { return [0, 502, 503, 504].includes(status); }
+
+/** Текст ошибки Tempo для человека: без HTML-страницы шлюза, из JSON — только сообщения. */
+function tempoErrorText(status, text) {
+  const raw = String(text || '').trim();
+  if (status === 0) return `Нет связи с Tempo${raw ? ` (${raw})` : ''}`;
+  if (isTempoTransient(status)) return `Tempo временно недоступен (${status})`;
+  let msg = raw;
+  try {
+    const j = JSON.parse(raw);
+    msg = (j.errors || []).map((e) => e?.message).filter(Boolean).join('; ') || j.message || raw;
+  } catch { if (/^\s*<(!doctype|html|\?xml)/i.test(raw)) msg = ''; }
+  return `Tempo ${status}${msg ? `: ${String(msg).slice(0, 300)}` : ''}`;
+}
+
 /** Значения атрибутов ворклога Tempo: в ответе GET это { values: [{ key, value }] }, в теле POST/PUT — массив. */
 function worklogAttrs(w) {
   const a = w?.attributes;
@@ -2257,7 +2273,7 @@ module.exports = {
   frontmatter, PERM_TOOL_FULL, permissionMcpConfig, commandHead, permissionRule, permissionAllowed, withAllowRule, rulesFromAllow, parseRule, normCommand, ruleVariants, validRule, ruleFromAi, isTaskFileEdit, permissionReply, describePermission, askQuestions, questionInput, reviewAskMode,
   safeFileName, withAttachments,
   effortFor, lastEffort, modelCatalog,
-  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, datesBetween, buildTimesheet,
+  CLAUDE_ACTIVITIES, isTestCommand, createActivityClock, localDate, localTime, matchClaudeAttribute, activityChoices, activityValue, findMergeableWorklog, mergedWorklogBody, isTempoTransient, tempoErrorText, datesBetween, buildTimesheet,
   extractKeys, mapMrsToIssues, needsMrSearch, shortRef, projectPath, authorThreads, myReview, mergeBlockers, reviewLevel, mrReviewStatus,
   statusHints, timeProgress, fmtDuration, parseDuration, parseStreamLine, stripServiceNotices, splitToolList, updateContext, sessionMeta, sessionStats, updateAgents, wallClockTime, sessionIssueKey, sessionToLog, isUnder, defaultWorktreesDir, isAuthError, missingToolMessage, parseRegValue, mergePath, mrLinksOf, resolveWikiDir, devWorktreePath, reviewWorktreePath, describeTool, toolEntry, toolResultEntry, mcpName, branchName,
   commentLines, reopenInfo, suggestDevLine,
