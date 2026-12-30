@@ -20,6 +20,7 @@ const planner = require('./planner.cjs');
 const tempo = require('./tempo.cjs');
 const timelog = require('./timelog.cjs');
 const slack = require('./slack.cjs');
+require('./dialogs.cjs').registerDialogs();
 const { projectForIssue, matchSlackUser, planWaits } = require('./logic.cjs');
 const { DevRunner } = require('./devrunner.cjs');
 const { parseDuration, fmtDuration, localTime, localDate, datesBetween, buildTimesheet } = require('./logic.cjs');

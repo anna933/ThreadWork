@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld('api', {
   onPlan: on('plan'),
   onUsage: on('usage'),
   pickFolder: call('dialog:folder'),
+  ask: (kind, message) => ipcRenderer.sendSync('dialog:ask', kind, String(message ?? '')),
   onBoard: on('board'),
   onReviews: on('reviews'),
   onDevUpdate: on('dev:update'),
